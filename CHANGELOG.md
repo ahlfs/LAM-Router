@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased] — 2026-10-26
+## [v2.4.0] — 2026-10-26
 
 ### Neural Pipeline tidak lagi menggambar provider yang belum terkoneksi
 - **Dua akar masalah.** (1) `buildCatalog` menghitung status `connected` dari baris tabel
@@ -88,7 +88,7 @@
   `/tmp/lr-mobile-ui-patch.py` (marker `lr-mobile-v1` / `lr-mp`), backup di `/tmp/lr-ui-backup-*`.
   Jalankan ulang skrip itu kalau ada build UI baru yang menimpa `dist/`.
 
-## [Unreleased] — 2026-10-26 (prompt inject combo)
+### 2026-10-26 (prompt inject combo)
 
 ### Prompt inject combo tidak lagi hilang saat model ditambah
 - **Akar masalah.** Editor combo di dashboard menyimpan dengan menghapus *semua* rule lalu
@@ -115,7 +115,7 @@
   Daftar prompt juga tidak lagi menjalankan query per entry di dalam loop `rows.Next()`
   (risiko deadlock saat pool kecil) — setting di-preload sekali.
 
-## [Unreleased] — 2026-10-23
+### 2026-10-23
 
 ### API Usage per API key
 - **Rollup pemakaian per model.** Tabel baru `api_key_model_usage` (`key_id`, `model`, `requests`,
