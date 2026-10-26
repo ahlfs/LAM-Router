@@ -58,6 +58,7 @@ CREATE TABLE api_keys (
 	usage_tokens INTEGER DEFAULT 0,
 	credit_limit REAL,
 	usage_cost REAL DEFAULT 0,
+	allowed_models TEXT,
 	created_at INTEGER NOT NULL
 )`); err != nil {
 		t.Fatalf("create api_keys: %v", err)
