@@ -1113,13 +1113,21 @@ func (h *RouterAPIHandler) HandleProvidersCatalog(w http.ResponseWriter, r *http
 	oauth := []ProviderDefinition{}
 	apiKey := []ProviderDefinition{}
 	freeTier := []ProviderDefinition{}
+	webCookie := []ProviderDefinition{}
 
 	for _, p := range cat {
-		if p.Category == "oauth" {
+		switch p.Category {
+		case "oauth":
 			oauth = append(oauth, p)
-		} else if p.Category == "free_tier" {
+		case "free_tier":
 			freeTier = append(freeTier, p)
-		} else {
+		case "web_cookie":
+			// Cookie providers get their own bucket, but also stay in the api_key
+			// bucket so dashboards that only render the three classic categories
+			// do not drop them from the list entirely.
+			webCookie = append(webCookie, p)
+			apiKey = append(apiKey, p)
+		default:
 			apiKey = append(apiKey, p)
 		}
 	}
@@ -1127,9 +1135,10 @@ func (h *RouterAPIHandler) HandleProvidersCatalog(w http.ResponseWriter, r *http
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
 		"total": len(cat),
 		"categories": map[string]any{
-			"oauth":     oauth,
-			"api_key":   apiKey,
-			"free_tier": freeTier,
+			"oauth":      oauth,
+			"api_key":    apiKey,
+			"free_tier":  freeTier,
+			"web_cookie": webCookie,
 		},
 	})
 }

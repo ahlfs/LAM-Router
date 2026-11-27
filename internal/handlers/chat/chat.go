@@ -568,7 +568,9 @@ func (h *ChatHandler) HandleModelsByKind(w http.ResponseWriter, r *http.Request)
 		case "embedding":
 			match = strings.Contains(cfg.BaseURL, "/embeddings")
 		case "web":
-			match = false
+			// Search/fetch services declare their own endpoint; without one there
+			// is no path to advertise, which is why this used to be a flat false.
+			match = cfg.SearchURL != ""
 		case "image-to-text":
 			match = true
 		}

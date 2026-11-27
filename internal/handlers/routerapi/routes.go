@@ -434,6 +434,17 @@ func RegisterV1Routes(r chi.Router, repo *db.Repo, ts *shared.TokenSaverConfig) 
 		})
 		admin.HandleFunc("/v1/providers/catalog", h.HandleProvidersCatalog)
 		admin.HandleFunc("/v1/providers/verify", h.HandleProviderVerify)
+		admin.HandleFunc("/v1/providers/web-login", func(w http.ResponseWriter, req *http.Request) {
+			if req.Method == http.MethodGet {
+				h.HandleProviderWebLoginInfo(w, req)
+				return
+			}
+			if req.Method != http.MethodPost {
+				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			h.HandleProviderWebLogin(w, req)
+		})
 		admin.HandleFunc("/v1/providers/{providerId}", func(w http.ResponseWriter, req *http.Request) {
 			if req.Method == http.MethodGet {
 				h.HandleProviderGet(w, req)

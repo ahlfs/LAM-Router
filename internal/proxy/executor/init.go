@@ -76,4 +76,8 @@ func RegisterAll() {
 	Register("trae", func() Executor { return ForwardTrae })
 	Register("windsurf", func() Executor { return ForwardWindsurf })
 	Register("zed", func() Executor { return ForwardOpenAI })
+	// Browser-cookie transport: chat.deepseek.com's private web API. Auth is the
+	// account userToken, completion is PoW-gated, and the response is DeepSeek's
+	// own SSE dialect rather than OpenAI chunks.
+	Register("deepseek-web", func() Executor { return ForwardDeepSeekWeb })
 }

@@ -20,6 +20,7 @@ type ProviderConfig struct {
 	STTURL        string            // override /audio/transcriptions endpoint
 	VideoURL      string            // override /videos/generations endpoint
 	VoicesURL     string            // override /audio/voices listing endpoint
+	SearchURL     string            // override /v1/search endpoint (already contains the full path)
 	FetchURL      string            // override /web/fetch endpoint (Jina, Firecrawl, etc.)
 	FetchMethod   string            // HTTP method for fetch: GET or POST (default POST)
 }

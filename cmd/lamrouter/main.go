@@ -171,6 +171,24 @@ func main() {
 						Action: mitmStatus,
 					},
 				},
+			}, {
+				Name:      "web-login",
+				Usage:     "Open a browser to sign in to a web-cookie provider and store the session",
+				ArgsUsage: "<provider>",
+				Flags: []cli.Flag{
+					&cli.StringFlag{
+						Name:    "base-url",
+						Aliases: []string{"u"},
+						Value:   "http://127.0.0.1:9898",
+						Usage:   "Base URL of the running router",
+					},
+					&cli.DurationFlag{
+						Name:  "timeout",
+						Value: 5 * time.Minute,
+						Usage: "How long to wait for the sign-in to complete",
+					},
+				},
+				Action: cmdWebLogin,
 			},
 		},
 		Action: runServer,

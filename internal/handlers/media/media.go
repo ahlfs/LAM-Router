@@ -17,6 +17,7 @@ import (
 	"lamrouter/internal/handlers/shared"
 	"lamrouter/internal/handlerutil"
 	"lamrouter/internal/log"
+	"lamrouter/internal/providers"
 )
 
 // MediaHandler handles embeddings, responses, audio, video, image, and web tool endpoints.
@@ -505,7 +506,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			}
 
 			finalBody := handlerutil.UpdateModelInBody(body, subInfo.Model)
-			targetURL := strings.TrimRight(providerCfg.BaseURL, "/") + endpoint
+			targetURL := mediaTargetURL(providerCfg, endpoint)
 			req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, bytes.NewReader(finalBody))
 			if err != nil {
 				lastErr = err.Error()
@@ -558,7 +559,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	}
 
 	finalBody := handlerutil.UpdateModelInBody(body, modelInfo.Model)
-	targetURL := strings.TrimRight(providerCfg.BaseURL, "/") + endpoint
+	targetURL := mediaTargetURL(providerCfg, endpoint)
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, bytes.NewReader(finalBody))
 	if err != nil {
 		log.Error("media", "create request failed", "endpoint", endpoint, "error", err)
@@ -602,6 +603,24 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 		}
 		h.ChatH.LogUsage(logInfo, nil, latencyMs, body, nil)
 	}
+}
+
+// mediaTargetURL resolves the wire URL for a media endpoint. Search, scrape and
+// fetch services publish a single full endpoint (no path to append), so they
+// declare it on the config; appending the local path to their root would 404.
+// Everything else keeps the historical behaviour: root + path.
+func mediaTargetURL(cfg *providers.ProviderConfig, endpoint string) string {
+	switch endpoint {
+	case "/v1/search":
+		if cfg.SearchURL != "" {
+			return cfg.SearchURL
+		}
+	case "/v1/scrape", "/v1/web/fetch":
+		if cfg.FetchURL != "" {
+			return cfg.FetchURL
+		}
+	}
+	return strings.TrimRight(cfg.BaseURL, "/") + endpoint
 }
 
 // BuildEmbeddingsURL converts a chat completions URL to an embeddings URL.
