@@ -540,6 +540,12 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// Browser-cookie providers answer with their own shapes, so they bypass the
+	// generic BaseURL+path relay and generate through their own transport.
+	if h.tryWebCookieMedia(w, r, body, modelInfo, endpoint) {
+		return
+	}
+
 	conn, connData, err := h.ChatH.GetBestConnection(modelInfo.Provider, modelInfo.ConnectionID, nil, modelInfo.Model)
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusNotFound, fmt.Sprintf("no active connections for provider: %s", modelInfo.Provider))

@@ -80,4 +80,10 @@ func RegisterAll() {
 	// account userToken, completion is PoW-gated, and the response is DeepSeek's
 	// own SSE dialect rather than OpenAI chunks.
 	Register("deepseek-web", func() Executor { return ForwardDeepSeekWeb })
+	// Browser-cookie transport: perplexity.ai's internal SSE endpoint. Auth is
+	// the session cookie; tool calls are prompt-emulated only.
+	Register("perplexity-web", func() Executor { return ForwardPerplexityWeb })
+	// Browser-cookie transport: uncensored.com. Generation only, so chat
+	// requests are redirected to the media endpoints instead of forwarded.
+	Register("uc-web", func() Executor { return ForwardUCWeb })
 }

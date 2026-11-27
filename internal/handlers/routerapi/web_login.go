@@ -29,12 +29,40 @@ var webLoginProviders = map[string]struct {
 	LoginURL     string
 	Instructions string
 	Harvest      func(ctx context.Context, timeout time.Duration) (string, error)
+	Verify       func(ctx context.Context, credential string) error
 }{
 	"deepseek-web": {
 		Name:         "DeepSeek Web",
 		LoginURL:     webcookie.DeepSeekLoginURL,
 		Instructions: "Sign in to chat.deepseek.com in the browser window that just opened. The window closes by itself once the router reads your session token.",
 		Harvest:      webcookie.HarvestDeepSeekToken,
+		Verify: func(ctx context.Context, credential string) error {
+			return executor.ProbeDeepSeekWeb(ctx, nil, credential)
+		},
+	},
+	"perplexity-web": {
+		Name:         webcookie.PerplexityLogin.Name,
+		LoginURL:     webcookie.PerplexityLogin.LoginURL,
+		Instructions: webcookie.PerplexityLogin.Instructions,
+		Harvest: func(ctx context.Context, timeout time.Duration) (string, error) {
+			return webcookie.HarvestCookie(ctx, webcookie.PerplexityLogin, timeout)
+		},
+		Verify: func(ctx context.Context, credential string) error {
+			return executor.ProbePerplexityWeb(ctx, nil, credential)
+		},
+	},
+	"uc-web": {
+		Name:         webcookie.UCWebLogin.Name,
+		LoginURL:     webcookie.UCWebLogin.LoginURL,
+		Instructions: webcookie.UCWebLogin.Instructions,
+		Harvest: func(ctx context.Context, timeout time.Duration) (string, error) {
+			return webcookie.HarvestCookie(ctx, webcookie.UCWebLogin, timeout)
+		},
+		// Minting a Clerk session costs nothing and spends no generation
+		// quota, so the credential is proven before it is stored.
+		Verify: func(ctx context.Context, credential string) error {
+			return executor.ProbeUCWeb(ctx, nil, credential)
+		},
 	},
 }
 
@@ -84,8 +112,8 @@ func (h *RouterAPIHandler) HandleProviderWebLogin(w http.ResponseWriter, r *http
 	// Verify before storing: a token that cannot buy an access token is useless.
 	probeCtx, cancelProbe := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
 	defer cancelProbe()
-	if provider == "deepseek-web" {
-		if err := executor.ProbeDeepSeekWeb(probeCtx, nil, token); err != nil {
+	if spec.Verify != nil {
+		if err := spec.Verify(probeCtx, token); err != nil {
 			log.Warn("weblogin", "harvested credential rejected upstream", "provider", provider, "error", err)
 			handlerutil.WriteJSONError(w, http.StatusBadGateway,
 				fmt.Sprintf("Harvested a credential but the upstream rejected it: %v", err))

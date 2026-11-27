@@ -46,6 +46,16 @@ var portedProviderConfigs = map[string]ProviderConfig{
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",
 	},
+	"perplexity-web": {
+		BaseURL:    "https://www.perplexity.ai/rest/sse/perplexity_ask",
+		AuthHeader: "Cookie",
+		AuthScheme: "raw",
+	},
+	"uc-web": {
+		BaseURL:    "https://internal.chatuncensored.ai",
+		AuthHeader: "Cookie",
+		AuthScheme: "raw",
+	},
 	"deeprelay": {
 		BaseURL:    "https://api.deeprelay.ai/v1/chat/completions",
 		AuthHeader: "Authorization",
@@ -148,6 +158,8 @@ var portedProviderAliases = map[string]string{
 	"qwen-cloud": "qwencloud",
 	"ocz":        "opencode-zen",
 	"b-ai":       "bai",
+	"pw":         "perplexity-web",
+	"uc":         "uc-web",
 }
 
 func init() {
