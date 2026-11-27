@@ -6,6 +6,8 @@ import (
 
 	"lamrouter/internal/db"
 	"lamrouter/internal/handlers/shared"
+	"lamrouter/internal/providers"
+	"lamrouter/internal/proxy/executor"
 )
 
 func TestNewChatHandler_DefaultsAllOff(t *testing.T) {
@@ -364,3 +366,37 @@ func TestResolveModel_UnresolvableReturnsError(t *testing.T) {
 	}
 }
 
+// TestResolveModelEntry_WebCookieTransports pins the three browser-cookie
+// providers added after the first port batch: the id must resolve to its
+// provider, the provider must have a config, and the executor must be
+// registered. A miss in any of the three shows up at request time as
+// "unknown model" while the dashboard happily lists the card.
+func TestResolveModelEntry_WebCookieTransports(t *testing.T) {
+	database, cleanup := setupChatTestDB(t)
+	defer cleanup()
+	repo := db.NewRepo(database)
+	h := NewChatHandler(repo)
+
+	cases := []struct{ model, provider, name string }{
+		{"grok-web/grok-4", "grok-web", "grok-4"},
+		{"grok-web/grok-image", "grok-web", "grok-image"},
+		{"gemini-web/gemini-3.1-pro", "gemini-web", "gemini-3.1-pro"},
+		{"muse-web/muse-chat", "muse-web", "muse-chat"},
+	}
+	for _, c := range cases {
+		info := h.resolveModelEntry(c.model)
+		if info == nil {
+			t.Errorf("%s did not resolve", c.model)
+			continue
+		}
+		if info.Provider != c.provider || info.Model != c.name {
+			t.Errorf("%s resolved to %s/%s", c.model, info.Provider, info.Model)
+		}
+		if _, ok := providers.GetKnownProviderConfig(c.provider); !ok {
+			t.Errorf("%s has no provider config", c.provider)
+		}
+		if executor.Get(c.provider) == nil {
+			t.Errorf("%s has no registered executor", c.provider)
+		}
+	}
+}

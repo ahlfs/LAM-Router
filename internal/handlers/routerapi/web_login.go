@@ -64,6 +64,46 @@ var webLoginProviders = map[string]struct {
 			return executor.ProbeUCWeb(ctx, nil, credential)
 		},
 	},
+	"grok-web": {
+		Name:         webcookie.GrokWebLogin.Name,
+		LoginURL:     webcookie.GrokWebLogin.LoginURL,
+		Instructions: webcookie.GrokWebLogin.Instructions,
+		Harvest: func(ctx context.Context, timeout time.Duration) (string, error) {
+			return webcookie.HarvestCookie(ctx, webcookie.GrokWebLogin, timeout)
+		},
+		// The session endpoint answers without spending a chat turn or an
+		// Imagine credit, so a dead cookie is rejected before it is stored.
+		Verify: func(ctx context.Context, credential string) error {
+			return executor.ProbeGrokWeb(ctx, nil, credential)
+		},
+	},
+	"gemini-web": {
+		Name:         webcookie.GeminiWebLogin.Name,
+		LoginURL:     webcookie.GeminiWebLogin.LoginURL,
+		Instructions: webcookie.GeminiWebLogin.Instructions,
+		Harvest: func(ctx context.Context, timeout time.Duration) (string, error) {
+			return webcookie.HarvestCookie(ctx, webcookie.GeminiWebLogin, timeout)
+		},
+		// Verification opens /app in a headless browser and looks for the
+		// composer. That costs no generation, and it catches the case where the
+		// cookies are present but Google will not let the account chat.
+		Verify: func(ctx context.Context, credential string) error {
+			return executor.ProbeGeminiWeb(ctx, credential)
+		},
+	},
+	"muse-web": {
+		Name:         webcookie.MuseWebLogin.Name,
+		LoginURL:     webcookie.MuseWebLogin.LoginURL,
+		Instructions: webcookie.MuseWebLogin.Instructions,
+		Harvest: func(ctx context.Context, timeout time.Duration) (string, error) {
+			return webcookie.HarvestCookie(ctx, webcookie.MuseWebLogin, timeout)
+		},
+		// Renewing the session rotates the cookies and wakes the workspace. Both
+		// are free, and a rejected renewal means the cookie is dead.
+		Verify: func(ctx context.Context, credential string) error {
+			return executor.ProbeMuseWeb(ctx, nil, credential)
+		},
+	},
 }
 
 // HandleProviderWebLogin opens a browser, harvests a session credential, verifies

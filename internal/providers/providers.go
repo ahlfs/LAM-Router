@@ -572,10 +572,13 @@ var KnownProviders = map[string]ProviderConfig{
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",
 	},
+	// Cookie transport, not bearer: the credential is the grok.com browser
+	// session (`sso`). ForwardGrokWeb reads the cookie itself, so the scheme
+	// here only documents the shape for the dashboard.
 	"grok-web": {
 		BaseURL:    "https://grok.com/rest/app-chat/conversations/new",
-		AuthHeader: "Authorization",
-		AuthScheme: "bearer",
+		AuthHeader: "Cookie",
+		AuthScheme: "raw",
 	},
 	
 	"sdwebui": {

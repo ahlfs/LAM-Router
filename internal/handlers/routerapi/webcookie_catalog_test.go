@@ -21,7 +21,7 @@ func catalogCardByID(t *testing.T, id string) ProviderDefinition {
 }
 
 func TestWebCookieCatalogCards(t *testing.T) {
-	for _, id := range []string{"deepseek-web", "perplexity-web", "uc-web"} {
+	for _, id := range []string{"deepseek-web", "perplexity-web", "uc-web", "grok-web", "gemini-web", "muse-web"} {
 		card := catalogCardByID(t, id)
 		if card.Category != "web_cookie" {
 			t.Errorf("%s category = %q, want web_cookie", id, card.Category)
@@ -87,13 +87,30 @@ func TestEveryCookieProviderHasACard(t *testing.T) {
 		cards[seed.ID] = true
 	}
 	for _, id := range []string{
-		"deepseek-web", "perplexity-web", "uc-web",
+		"deepseek-web", "perplexity-web", "uc-web", "grok-web", "gemini-web", "muse-web",
 	} {
 		if !cards[id] {
 			t.Errorf("%s has no catalog card, so the dashboard cannot show it", id)
 		}
 	}
-	if got := len(webCookieCatalogSeeds); got != 2 {
-		t.Errorf("webCookieCatalogSeeds has %d entries, want 2", got)
+	if got := len(webCookieCatalogSeeds); got != 5 {
+		t.Errorf("webCookieCatalogSeeds has %d entries, want 5", got)
+	}
+}
+
+// TestGeminiAdvertisesOnlyItsDefaultMode guards the fail-closed decision: the
+// transport rejects every id except the mode the app already opens to, so
+// advertising another one would offer a model that always errors.
+func TestGeminiAdvertisesOnlyItsDefaultMode(t *testing.T) {
+	card := catalogCardByID(t, "gemini-web")
+	var chatIDs []string
+	for _, m := range card.Models {
+		id, _ := m["id"].(string)
+		if m["kind"] == nil {
+			chatIDs = append(chatIDs, strings.TrimPrefix(id, "gemini-web/"))
+		}
+	}
+	if len(chatIDs) != 1 || chatIDs[0] != "gemini-3.1-pro" {
+		t.Errorf("gemini-web advertises %v, want only gemini-3.1-pro", chatIDs)
 	}
 }

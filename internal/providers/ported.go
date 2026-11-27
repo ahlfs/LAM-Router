@@ -56,6 +56,19 @@ var portedProviderConfigs = map[string]ProviderConfig{
 		AuthHeader: "Cookie",
 		AuthScheme: "raw",
 	},
+	// Browser-driven transports. The BaseURL is the page the executor opens,
+	// not an API endpoint; ForwardGrokWeb/ForwardGeminiWeb do their own
+	// navigation, so this value only documents the target for the dashboard.
+	"gemini-web": {
+		BaseURL:    "https://gemini.google.com/app",
+		AuthHeader: "Cookie",
+		AuthScheme: "raw",
+	},
+	"muse-web": {
+		BaseURL:    "https://muse.ai/thread/new",
+		AuthHeader: "Cookie",
+		AuthScheme: "raw",
+	},
 	"deeprelay": {
 		BaseURL:    "https://api.deeprelay.ai/v1/chat/completions",
 		AuthHeader: "Authorization",

@@ -86,4 +86,14 @@ func RegisterAll() {
 	// Browser-cookie transport: uncensored.com. Generation only, so chat
 	// requests are redirected to the media endpoints instead of forwarded.
 	Register("uc-web", func() Executor { return ForwardUCWeb })
+	// Browser-cookie transport: grok.com's private web API. Auth is the `sso`
+	// session cookie, replies are NDJSON events, and Imagine shares the same
+	// endpoint with a different payload.
+	Register("grok-web", func() Executor { return ForwardGrokWeb })
+	// Browser-cookie transport: gemini.google.com has no postable endpoint at
+	// all, so this one drives a real headless browser.
+	Register("gemini-web", func() Executor { return ForwardGeminiWeb })
+	// Browser-cookie transport: muse.ai's Hatch agent. Session cookies rotate
+	// over plain HTTP, then the turn is typed into a real page.
+	Register("muse-web", func() Executor { return ForwardMuseWeb })
 }

@@ -31,6 +31,12 @@ func webCookieMediaProvider(info *shared.ModelInfo) string {
 	switch info.Provider {
 	case "uc-web":
 		return "uc-web"
+	case "grok-web":
+		return "grok-web"
+	case "gemini-web":
+		return "gemini-web"
+	case "muse-web":
+		return "muse-web"
 	}
 	return ""
 }
@@ -58,6 +64,38 @@ func (h *MediaHandler) generateWebCookieMedia(provider string, r *http.Request, 
 			Duration:   duration,
 			Resolution: resolution,
 			Images:     images,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &webCookieMediaResult{Bytes: res.Bytes, Mime: res.Mime}, nil
+	case "grok-web":
+		res, err := executor.GenerateGrokWebMedia(r.Context(), client, credential, executor.GrokMediaRequest{
+			Prompt:   prompt,
+			Kind:     kind,
+			Size:     size,
+			Duration: duration,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &webCookieMediaResult{Bytes: res.Bytes, Mime: res.Mime}, nil
+	case "gemini-web":
+		if kind != "image" {
+			return nil, fmt.Errorf("gemini-web serves image generation only — use /v1/images/generations")
+		}
+		res, err := executor.GenerateGeminiWebImage(r.Context(), credential, prompt, size)
+		if err != nil {
+			return nil, err
+		}
+		return &webCookieMediaResult{Bytes: res.Bytes, Mime: res.Mime}, nil
+	case "muse-web":
+		res, err := executor.GenerateMuseWebMedia(r.Context(), client, credential, executor.MuseMediaRequest{
+			Prompt:   prompt,
+			Kind:     kind,
+			Size:     size,
+			Duration: duration,
+			Images:   images,
 		})
 		if err != nil {
 			return nil, err
