@@ -288,6 +288,11 @@ func TestNormalizeAntigravityModel_AllSynonymsValid(t *testing.T) {
 		"claude-opus-4-6-thinking": true,
 		"gpt-oss-120b-medium":      true,
 		"gemini-3.1-flash-image":   true,
+		"gemini-4-hydrogen-high":   true,
+		"gemini-4-hydrogen-medium": true,
+		"gemini-4-hydrogen-low":    true,
+		"gemini-4-hydrogen-xhigh":  true,
+		"gemini-4-hydrogen-sonar":  true,
 	}
 
 	for alias, targetModel := range translator.AntigravityModelSynonyms {

@@ -9,13 +9,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"lamrouter/internal/handlerutil"
 	"lamrouter/internal/log"
+	"lamrouter/internal/providers"
 )
 
 // antigravityUserAgent adalah identitas klien yang dikirim ke endpoint Cloud
@@ -25,7 +25,7 @@ import (
 // (termasuk "Antigravity/1.0 (VSCode)") tetap dilayani HTTP 200 tetapi dengan
 // payload terpotong yang membuang grup Gemini tanpa error apa pun, sehingga
 // kuota Gemini hilang dari dashboard secara diam-diam.
-var antigravityUserAgent = fmt.Sprintf("antigravity/hub/2.9.1 %s/%s", runtime.GOOS, runtime.GOARCH)
+var antigravityUserAgent = providers.AntigravityUserAgent()
 
 type LiveModelQuotaItem struct {
 	Name            string `json:"name"`

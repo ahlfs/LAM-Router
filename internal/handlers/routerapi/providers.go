@@ -1,6 +1,7 @@
 package routerapi
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -199,28 +200,20 @@ var KnownCatalogSeeds = []ProviderDefinition{
 			{"id": "antigravity/claude-opus-4-6-thinking", "object": "model"},
 			{"id": "antigravity/claude-sonnet-4-6", "object": "model"},
 			{"id": "antigravity/gpt-oss-120b-medium", "object": "model"},
+			{"id": "antigravity/gemini-4-hydrogen-high", "object": "model"},
+			{"id": "antigravity/gemini-4-hydrogen-medium", "object": "model"},
+			{"id": "antigravity/gemini-4-hydrogen-low", "object": "model"},
+			{"id": "antigravity/gemini-4-hydrogen-xhigh", "object": "model"},
 			{"id": "antigravity/gemini-3.8-flash-high", "object": "model"},
 			{"id": "antigravity/gemini-3.8-flash-medium", "object": "model"},
 			{"id": "antigravity/gemini-3.8-flash-low", "object": "model"},
-			{"id": "antigravity/gemini-3.8-flash-thinking", "object": "model"},
-			{"id": "antigravity/gemini-3.7-flash-high", "object": "model"},
-			{"id": "antigravity/gemini-3.7-flash-medium", "object": "model"},
-			{"id": "antigravity/gemini-3.7-flash-low", "object": "model"},
-			{"id": "antigravity/gemini-3.7-flash-low", "object": "model"},
-			{"id": "antigravity/gemini-3.6-flash-high", "object": "model"},
-			{"id": "antigravity/gemini-3.6-flash-medium", "object": "model"},
-			{"id": "antigravity/gemini-3.6-flash-low", "object": "model"},
-			{"id": "antigravity/gemini-3.1-pro-high", "object": "model"},
-			{"id": "antigravity/gemini-3.1-pro-low", "object": "model"},
-			{"id": "antigravity/gemini-pro-agent", "object": "model"},
-			{"id": "antigravity/gemini-3-flash-agent", "object": "model"},
-			{"id": "antigravity/gemini-3.5-flash-high", "object": "model"},
-			{"id": "antigravity/gemini-3.5-flash-medium", "object": "model"},
-			{"id": "antigravity/gemini-3.5-flash-low", "object": "model"},
-			{"id": "antigravity/gemini-3.5-flash-extra-low", "object": "model"},
-			{"id": "antigravity/gemini-2.5-pro", "object": "model"},
+			{"id": "antigravity/gemini-3.8-flash-tiered", "object": "model"},
+			{"id": "antigravity/gemini-3.1-flash-lite", "object": "model"},
+			{"id": "antigravity/gemini-3.1-flash-image", "object": "model"},
+			{"id": "antigravity/gemini-3.5-flash-lite", "object": "model"},
+			{"id": "antigravity/gemini-3-flash", "object": "model"},
 			{"id": "antigravity/gemini-2.5-flash", "object": "model"},
-			{"id": "antigravity/claude-3-7-sonnet", "object": "model"},
+			{"id": "antigravity/gemini-2.5-flash-lite", "object": "model"},
 		},
 	},
 	// 6. Qoder
@@ -1537,49 +1530,22 @@ func (h *RouterAPIHandler) HandleProviderVerify(w http.ResponseWriter, r *http.R
 }
 
 func (h *RouterAPIHandler) probeAntigravityModels() ([]map[string]any, error) {
-	// Catalog verified against upstream on 2026-10-23 by probing each id:
-	// 200 = alive, 429 = alive but quota-limited, 404 = entity removed by
-	// Google. The 3.6/3.7 families, gemini-3.1-pro, gemini-pro-agent and
-	// gemini-2.5-pro now return "Requested entity was not found", so they are
-	// out of the catalog; old names are redirected in AntigravityModelSynonyms
-	// instead of 404-ing. gemini-3.8-flash-cyber and gemini-3-flash-agent
-	// answer 200 and are listed here for the first time.
-	antigravityModels := []map[string]any{
-		{"id": "antigravity/claude-3-7-sonnet", "object": "model"},
-		{"id": "antigravity/claude-sonnet-4-6", "object": "model"},
-		{"id": "antigravity/claude-opus-4-6-thinking", "object": "model"},
-		{"id": "antigravity/gemini-3.8-flash", "object": "model"},
-		{"id": "antigravity/gemini-3.8-flash-high", "object": "model"},
-		{"id": "antigravity/gemini-3.8-flash-medium", "object": "model"},
-		{"id": "antigravity/gemini-3.8-flash-low", "object": "model"},
-		{"id": "antigravity/gemini-3.8-flash-thinking", "object": "model"},
-		{"id": "antigravity/gemini-3.8-flash-cyber", "object": "model"},
-		{"id": "antigravity/gemini-3-flash-agent", "object": "model"},
-		{"id": "antigravity/gpt-oss-120b-medium", "object": "model"},
+	// The catalog lives upstream, not in this file: v1internal:fetchAvailableModels
+	// answers with whatever the client version in our User-Agent is entitled to.
+	// A hardcoded list here is what made the model picker freeze while Google
+	// kept shipping new families (Gemini 4 Hydrogen/Argon/Carbon/Neon).
+	if models, err := h.syncAntigravityCatalog(context.Background()); err == nil && len(models) > 0 {
+		return models, nil
+	} else if err != nil {
+		log.Printf("[antigravity] live model sync failed, keeping last known catalog: %v", err)
 	}
 
-	now := time.Now().UnixMilli()
-	tx, err := h.db.Begin()
-	if err == nil {
-		ids := make([]any, 0, len(antigravityModels)+1)
-		ids = append(ids, "antigravity")
-		placeholders := make([]string, 0, len(antigravityModels))
-		for _, m := range antigravityModels {
-			mid, _ := m["id"].(string)
-			ids = append(ids, mid)
-			placeholders = append(placeholders, "?")
-			_, _ = tx.Exec(`INSERT INTO provider_models (provider_id, model_id, is_active, created_at) VALUES ('antigravity', ?, 1, ?)
-ON CONFLICT(provider_id, model_id) DO UPDATE SET is_active = COALESCE(provider_models.is_active, 1), created_at = excluded.created_at`, mid, now)
-		}
-		// Drop rows for models that left the catalog (and their stale health
-		// rows), otherwise /v1/models keeps advertising ids that answer 404.
-		inList := strings.Join(placeholders, ",")
-		_, _ = tx.Exec(`DELETE FROM provider_models WHERE provider_id = ? AND model_id NOT IN (`+inList+`)`, ids...)
-		_, _ = tx.Exec(`DELETE FROM model_health WHERE provider_id = ? AND model_id NOT IN (`+inList+`)`, ids...)
-		_ = tx.Commit()
+	// Live fetch unavailable: keep what the last successful sync stored, so a
+	// transient outage never empties the picker.
+	if stored, err := h.getSyncedProviderModels("antigravity"); err == nil && len(stored) > 0 {
+		return stored, nil
 	}
-
-	return antigravityModels, nil
+	return fallbackAntigravityModels(), nil
 }
 
 // sqlConn is satisfied by both *sql.DB and *sql.Tx.

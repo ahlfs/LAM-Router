@@ -395,6 +395,10 @@ func RegisterV1Routes(r chi.Router, repo *db.Repo, ts *shared.TokenSaverConfig) 
 	h := NewRouterAPIHandler(repo, ts)
 	_ = InitSchema(repo.RawDB())
 
+	// The Antigravity catalog is published upstream and changes without warning;
+	// refresh it once at boot so the picker never depends on a manual sync.
+	go h.RefreshAntigravityCatalogOnStartup()
+
 	// Public Admin Status, Setup, and Login Endpoints (available at /v1/admin/* and aliased to /admin/*)
 	r.HandleFunc("/v1/admin/status", h.HandleAdminStatus)
 	r.HandleFunc("/admin/status", h.HandleAdminStatus)

@@ -86,10 +86,10 @@ func ForwardGemini(ctx context.Context, client *http.Client, cfg *providers.Prov
 	}
 
 	headers := map[string]string{
-		"Content-Type":  "application/json",
-		"Authorization": "Bearer " + apiKey,
-		"User-Agent":    "antigravity/1.23.2 darwin/arm64",
-		"x-goog-api-client": "gl-node/22.0.0 grpc-web/1.0.0",
+		"Content-Type":      "application/json",
+		"Authorization":     "Bearer " + apiKey,
+		"User-Agent":        providers.AntigravityUserAgent(),
+		"x-goog-api-client": providers.AntigravityGoogAPIClient,
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "POST", requestURL, bytes.NewReader(sendBody))
@@ -108,6 +108,10 @@ func ForwardGemini(ctx context.Context, client *http.Client, cfg *providers.Prov
 		errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 1*1024*1024))
 		resp.Body.Close()
 		log.Warn("gemini", "upstream error body", "status", resp.StatusCode, "body", string(errBody))
+		if bytes.Contains(errBody, []byte("no longer supported")) {
+			log.Error("gemini", "antigravity client version retired upstream — raise ANTIGRAVITY_CLIENT_VERSION",
+				"version", providers.AntigravityClientVersion())
+		}
 		if readErr != nil {
 			return nil, fmt.Errorf("upstream returned %d and body read failed: %w", resp.StatusCode, readErr)
 		}

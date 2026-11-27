@@ -238,6 +238,17 @@ func StripCompetitivePrompts(req *GeminiRequest) *GeminiRequest {
 // - 3.6 flash variants → gemini-3.6-flash-tiered
 // - pro variants → gemini-pro-agent / gemini-3.1-pro-high / low
 var AntigravityModelSynonyms = map[string]string{
+	// Gemini 4 Hydrogen family — the ids CloudCode lists for hub 5.x clients.
+	// The tiered variants require thinkingConfig; the direct ones carry their
+	// level in the name, which is why thinkingLevels mirrors this table.
+	"gemini-4":                   "gemini-4-hydrogen-high",
+	"gemini-4-hydrogen":          "gemini-4-hydrogen-high",
+	"gemini-4-hydrogen-thinking": "gemini-4-hydrogen-high",
+	"gemini-4-hydrogen-x-high":   "gemini-4-hydrogen-xhigh",
+	"gemini-4-hydrogen-extra":    "gemini-4-hydrogen-xhigh",
+	"gemini-4-sonar":             "gemini-4-hydrogen-sonar",
+	"gemini-4-flash":             "gemini-4-hydrogen-medium",
+
 	// Gemini 3.8 Family
 	"gemini-3.8-flash":          "gemini-3.8-flash-tiered",
 	"gemini-3.8-flash-high":     "gemini-3.8-flash-tiered",
@@ -298,6 +309,17 @@ var AntigravityModelSynonyms = map[string]string{
 // antigravityThinkingLevels maps the original user-facing model alias to its thinking level.
 // Models not in this map get no thinkingConfig injected unless resolved via ResolveThinkingLevel.
 var antigravityThinkingLevels = map[string]string{
+	"gemini-4":                   "high",
+	"gemini-4-hydrogen":          "high",
+	"gemini-4-hydrogen-thinking": "high",
+	"gemini-4-hydrogen-high":     "high",
+	"gemini-4-hydrogen-medium":   "medium",
+	"gemini-4-hydrogen-low":      "low",
+	"gemini-4-hydrogen-xhigh":    "xhigh",
+	"gemini-4-hydrogen-x-high":   "xhigh",
+	"gemini-4-hydrogen-extra":    "xhigh",
+	"gemini-4-sonar":             "high",
+	"gemini-4-flash":             "medium",
 	"gemini-3.8-flash":           "medium",
 	"gemini-3.8-flash-high":      "high",
 	"gemini-3.8-flash-medium":    "medium",

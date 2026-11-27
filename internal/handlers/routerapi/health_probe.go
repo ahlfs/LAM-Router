@@ -144,7 +144,7 @@ func (h *RouterAPIHandler) ProbeAllModels(ctx context.Context, concurrency int) 
 
 func (h *RouterAPIHandler) getAllConfiguredModelIDs() []string {
 	if h.db == nil {
-		return []string{"antigravity/claude-3-7-sonnet", "antigravity/gemini-2.5-pro"}
+		return []string{"antigravity/gemini-3.8-flash-high", "antigravity/gemini-2.5-flash"}
 	}
 
 	rows, err := h.db.Query(`SELECT DISTINCT model_id FROM provider_models WHERE is_active = 1`)
@@ -162,5 +162,5 @@ func (h *RouterAPIHandler) getAllConfiguredModelIDs() []string {
 		}
 	}
 
-	return []string{"antigravity/claude-3-7-sonnet", "antigravity/gemini-2.5-pro"}
+	return []string{"antigravity/gemini-3.8-flash-high", "antigravity/gemini-2.5-flash"}
 }
