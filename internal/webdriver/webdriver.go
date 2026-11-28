@@ -319,7 +319,16 @@ func Launch(ctx context.Context, opts Options) (*Session, error) {
 		allocOpts = append(allocOpts, persistentAllocOpts()...)
 	}
 
-	allocCtx, cancelAlloc := chromedp.NewExecAllocator(ctx, allocOpts...)
+	// The allocator context is the browser's lifetime. A leased browser must
+	// outlive the request that started it: binding it to a request context tore
+	// the process down as soon as the response was written, so the next request
+	// launched a fresh Chromium. A site that ties its session to one browser
+	// instance reads that replay as a stolen cookie and drops the sign-in.
+	allocParent := ctx
+	if opts.Persist {
+		allocParent = context.WithoutCancel(ctx)
+	}
+	allocCtx, cancelAlloc := chromedp.NewExecAllocator(allocParent, allocOpts...)
 	browserCtx, cancelBrowser := chromedp.NewContext(allocCtx)
 
 	// Force the launch now, so a missing binary fails here instead of at the

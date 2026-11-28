@@ -351,22 +351,9 @@ func geminiAppBlocker(sess *webdriver.Session, ctx context.Context) string {
 	return ""
 }
 
-// geminiSignedIn reports whether the page belongs to a real account.
-//
-// gemini.google.com now serves a working anonymous chat: with no valid cookie
-// the composer is there and a request would be answered, just not as the
-// operator's account. Verification therefore cannot stop at "the composer
-// exists" — the signed-out banner and the sign-in link are the difference.
-func geminiSignedIn(sess *webdriver.Session, ctx context.Context) bool {
-	if n, err := sess.SelectorCount(ctx, `a[href*="ServiceLogin"]`); err == nil && n > 0 {
-		return false
-	}
-	var banner bool
-	if err := sess.EvalInto(ctx, `(document.body && document.body.innerText || '').includes('Sign in to save activity')`, &banner); err != nil {
-		return false
-	}
-	return !banner
-}
+// The signed-out verdict is made from the bootstrap state above: the app's own
+// account values are the only positive evidence, because an anonymous Gemini
+// session also paints a composer.
 
 // errGeminiSignedOut marks the one failure a cookie seed can repair: the profile
 // has no live session, but the stored jar might still carry one. Every other
@@ -377,34 +364,127 @@ var errGeminiSignedOut = errors.New("gemini-web: Google served the signed-out Ge
 // "signed out" is accepted as the answer.
 const geminiSignOutGrace = 6 * time.Second
 
+// geminiReadyBudget bounds how long a page may take to apply the stored
+// session. A cold start on a slow link outlasts a fixed sample.
+const geminiReadyBudget = 40 * time.Second
+
+// geminiQuietBudget bounds how long the app may keep fetching resources after
+// the account is known. A turn sent while the shell is still settling is the
+// request that used to reach a page whose account context was not loaded yet.
+const geminiQuietBudget = 6 * time.Second
+
+// geminiPageState is one sample of the app's own bootstrap data.
+//
+// The composer is not proof of anything: gemini.google.com answers a guest too.
+// The account is proven by the bootstrap values Google writes once the stored
+// session was applied — S06Grb holds the signed-in address and SNlM0e the
+// request token — so the gate reads those instead of inferring from a missing
+// sign-in link, which is also missing during the first paint of a guest page.
+type geminiPageState struct {
+	Ready     string `json:"ready"`
+	Composer  int    `json:"composer"`
+	HasEmail  bool   `json:"hasEmail"`
+	HasToken  bool   `json:"hasToken"`
+	SignIn    int    `json:"signinLink"`
+	Banner    bool   `json:"banner"`
+	Resources int    `json:"resCount"`
+}
+
+// Account reports whether the loaded page belongs to a signed-in address.
+func (s geminiPageState) Account() bool { return s.HasEmail && s.HasToken }
+
+var geminiPageStateScript = `(() => {
+  const w = window.WIZ_global_data || {};
+  return {
+    ready: document.readyState,
+    composer: document.querySelectorAll(".ql-editor, [contenteditable='true']").length,
+    hasEmail: typeof w.S06Grb === 'string' && w.S06Grb.length > 0,
+    hasToken: typeof w.SNlM0e === 'string' && w.SNlM0e.length > 0,
+    signinLink: document.querySelectorAll('a[href*="ServiceLogin"]').length,
+    banner: (document.body.innerText || '').includes('Sign in to save activity'),
+    resCount: performance.getEntriesByType('resource').length
+  };
+})()`
+
+// geminiReadPage samples the bootstrap state. A failed sample is reported as an
+// empty page, so the caller keeps waiting instead of trusting a half-built DOM.
+func geminiReadPage(sess *webdriver.Session, ctx context.Context) geminiPageState {
+	var st geminiPageState
+	if err := sess.EvalInto(ctx, geminiPageStateScript, &st); err != nil {
+		return geminiPageState{}
+	}
+	return st
+}
+
+// geminiPageQuiet waits until the app stops fetching resources, so a turn is
+// never typed into a shell that is still being built. It returns false when the
+// account disappeared while waiting, which means the session was dropped.
+func geminiPageQuiet(sess *webdriver.Session, ctx context.Context, st geminiPageState) bool {
+	last := st.Resources
+	stable := 0
+	deadline := time.Now().Add(geminiQuietBudget)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return false
+		}
+		sess.Sleep(ctx, 300*time.Millisecond)
+		next := geminiReadPage(sess, ctx)
+		if !next.Account() {
+			return false
+		}
+		if next.Composer == 0 {
+			return false
+		}
+		if next.Resources == last {
+			stable++
+			if stable >= 2 {
+				return true
+			}
+			continue
+		}
+		stable = 0
+		last = next.Resources
+	}
+	// A page that never goes quiet is not a reason to fail the request: the
+	// account is proven, and the submit itself verifies that a turn was made.
+	return true
+}
+
 // geminiOpenComposer navigates to the app and returns once the composer is
 // usable and belongs to a signed-in account, or with the reason it is not.
 func geminiOpenComposer(sess *webdriver.Session, ctx context.Context) error {
 	if err := sess.Navigate(ctx, geminiWebURL(), 30*time.Second); err != nil {
 		return err
 	}
-	// A freshly navigated page paints the guest shell first: the sign-in link
-	// ships in the server HTML and is removed only after the stored session is
-	// restored. Deciding on the first sample turned that race into a false
-	// "signed out" one request after a turn that worked, so a page is given a
-	// settling window before the answer is taken as final.
-	var firstComposerAt time.Time
-	deadline := time.Now().Add(20 * time.Second)
+	// Readiness is positive evidence, never a timer. The account values appear
+	// only after the stored session is applied, so a page that has them has its
+	// account loaded; a page that never gets them is a guest, and the grace
+	// window only delays that verdict.
+	var guestSince time.Time
+	deadline := time.Now().Add(geminiReadyBudget)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if n, err := sess.SelectorCount(ctx, geminiWebComposerSelector); err == nil && n > 0 {
-			if geminiSignedIn(sess, ctx) {
-				return nil
+		st := geminiReadPage(sess, ctx)
+		if st.Composer > 0 {
+			if st.Account() {
+				if geminiPageQuiet(sess, ctx, st) {
+					return nil
+				}
+				continue
 			}
-			if blocker := geminiAppBlocker(sess, ctx); blocker != "" {
-				return fmt.Errorf("%s", blocker)
+			if guestSince.IsZero() {
+				guestSince = time.Now()
 			}
-			if firstComposerAt.IsZero() {
-				firstComposerAt = time.Now()
-			}
-			if time.Since(firstComposerAt) >= geminiSignOutGrace {
+			if time.Since(guestSince) >= geminiSignOutGrace {
+				// A fully loaded page with no guest marker and no account
+				// values belongs to an account whose bootstrap keys were
+				// renamed; refuse to guess until the page is past the grace
+				// window, so a guest banner still has time to paint.
+				if st.Ready == "complete" && st.SignIn == 0 && !st.Banner {
+					return nil
+				}
 				// Two different problems share this page: a profile that
 				// never held a session, and a session the site ended. Name
 				// both, and name the window that can fix it, instead of
@@ -412,16 +492,22 @@ func geminiOpenComposer(sess *webdriver.Session, ctx context.Context) error {
 				// irrelevant.
 				return fmt.Errorf("%w — no account is signed in on this browser. Sign in inside the router's own Chromium window (browser login), not in your daily browser: the session lives in that window, and a cookie copied from elsewhere is not accepted. If the login window did report success and this appears minutes later, the site ended the session on its side, usually behind a security check at accounts.google.com", errGeminiSignedOut)
 			}
+			if blocker := geminiAppBlocker(sess, ctx); blocker != "" {
+				return fmt.Errorf("%s", blocker)
+			}
 			sess.Sleep(ctx, 400*time.Millisecond)
 			continue
 		}
 		if blocker := geminiAppBlocker(sess, ctx); blocker != "" {
 			return fmt.Errorf("%s", blocker)
 		}
+		if !guestSince.IsZero() {
+			guestSince = time.Time{}
+		}
 		sess.Sleep(ctx, 400*time.Millisecond)
 	}
 	loc, _ := sess.Location()
-	return fmt.Errorf("gemini-web: the composer did not appear within 20s (final URL: %s)", loc)
+	return fmt.Errorf("gemini-web: the app did not finish loading within %s (final URL: %s)", geminiReadyBudget, loc)
 }
 
 // seedGeminiCookies is a seam: the regression test swaps it to prove that a
