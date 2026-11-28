@@ -595,3 +595,29 @@ func TestGeminiModelIDsMatchPicker(t *testing.T) {
 		t.Errorf("gemini-3.1-pro must alias auto, got %v ok=%v", m.ID, ok)
 	}
 }
+
+// The persistent browser profile is the credential, so a connection with no
+// stored cookie must still work. Demanding __Secure-1PSID in the connection
+// blocked a profile that was signed in, and the only "fix" left was pasting a
+// jar, which Google rejects when it is replayed into another profile.
+func TestGeminiWebRunsOnProfileWithoutStoredCookie(t *testing.T) {
+	requireBrowser(t)
+	srv := geminiFixture(t, "PROFILEONLY")
+	defer srv.Close()
+	t.Setenv("LAMROUTER_GEMINI_WEB_URL", srv.URL)
+
+	encoded, _ := json.Marshal(map[string]any{
+		"model":    "gemini-3.1-pro",
+		"messages": []map[string]any{{"role": "user", "content": "hi"}},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	rec := httptest.NewRecorder()
+	if err := ForwardGeminiWeb(rec, &Request{Ctx: ctx, APIKey: "", Body: encoded}); err != nil {
+		t.Fatalf("a connection with no stored cookie must run on the profile: %v", err)
+	}
+	if !strings.Contains(rec.Body.String(), "PROFILEONLY") {
+		t.Errorf("reply = %q", rec.Body.String())
+	}
+}

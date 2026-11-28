@@ -570,10 +570,15 @@ func ForwardGeminiWeb(w http.ResponseWriter, req *Request) error {
 		return geminiBadRequest("gemini-web: tool_choice cannot force a tool call — this transport has no native tool support")
 	}
 
+	// The persistent browser profile is the credential for this transport: the
+	// sign-in happens in the router's own Chromium window, and Google rejects a
+	// jar that is replayed into a profile from another process. A connection
+	// therefore needs no stored cookie at all, and demanding one blocked a
+	// profile that was already signed in.
 	cookie := geminiWebCookie(req.APIKey)
-	if !geminiWebHasSession(cookie) {
+	if cookie != "" && !geminiWebHasSession(cookie) {
 		reqErr, _ := json.Marshal(map[string]any{"error": map[string]any{
-			"message": "gemini-web: missing __Secure-1PSID — sign in through browser login, or paste the cookie value",
+			"message": "gemini-web: the stored credential has no __Secure-1PSID, so it cannot sign anything in. Clear the key and use browser login, which signs in inside the router's own Chromium window.",
 			"type":    "invalid_request_error",
 		}})
 		return &proxy.UpstreamError{StatusCode: http.StatusBadRequest, Body: reqErr}
