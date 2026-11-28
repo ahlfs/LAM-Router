@@ -10,6 +10,7 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"lamrouter/internal/proxy"
 	"lamrouter/internal/webdriver"
 )
 
@@ -619,5 +621,38 @@ func TestGeminiWebRunsOnProfileWithoutStoredCookie(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "PROFILEONLY") {
 		t.Errorf("reply = %q", rec.Body.String())
+	}
+}
+
+// gemini-image is listed next to the chat modes, so a chat request can name it.
+// It used to be rejected against the mode list, which printed a list that
+// itself contained "gemini-image" — a self-contradicting message. It has to
+// point at the endpoint that serves it instead, before any browser is opened.
+func TestGeminiImageOverChatPointsAtImageEndpoint(t *testing.T) {
+	encoded, _ := json.Marshal(map[string]any{
+		"model":    "gemini-image",
+		"messages": []map[string]any{{"role": "user", "content": "draw a cat"}},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	rec := httptest.NewRecorder()
+	err := ForwardGeminiWeb(rec, &Request{Ctx: ctx, APIKey: "", Body: encoded})
+	if err == nil {
+		t.Fatal("gemini-image over chat must be refused")
+	}
+	var up *proxy.UpstreamError
+	if !errors.As(err, &up) {
+		t.Fatalf("err = %T %v", err, err)
+	}
+	if up.StatusCode != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", up.StatusCode)
+	}
+	body := string(up.Body)
+	if !strings.Contains(body, "/v1/images/generations") {
+		t.Errorf("the message must name the endpoint that serves it: %s", body)
+	}
+	if strings.Contains(body, "is not one of the modes") {
+		t.Errorf("gemini-image is in the mode id list, so it must not be rejected against it: %s", body)
 	}
 }

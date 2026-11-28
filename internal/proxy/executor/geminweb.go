@@ -591,6 +591,12 @@ func ForwardGeminiWeb(w http.ResponseWriter, req *Request) error {
 	if model == "" {
 		model = geminiWebAutoModel
 	}
+	// gemini-image is advertised in the same catalog as the chat modes, so it
+	// reaches this handler too. It is served by GenerateGeminiWebImage; answer
+	// with the path that works instead of rejecting it against the mode list.
+	if strings.ToLower(strings.TrimSpace(model)) == geminiWebImageModel {
+		return geminiBadRequest("gemini-web: \"gemini-image\" draws images and is not a chat model. Send it to /v1/images/generations instead.")
+	}
 	mode, ok := geminiWebResolveMode(model)
 	if !ok {
 		return geminiBadRequest(fmt.Sprintf(
