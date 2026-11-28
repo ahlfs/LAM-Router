@@ -34,6 +34,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -108,7 +109,24 @@ func GrokWebModelIDs() []string {
 	for id := range grokWModelMap {
 		ids = append(ids, id)
 	}
+	sort.Strings(ids)
 	return ids
+}
+
+// grokWebCatalogIDs is the advertised subset. The map accepts three ids that all
+// select the same 4.20 mode (grok-4.2, grok-4.20, grok-4.20-beta); listing all
+// three would show one behaviour as three models, so the card carries the single
+// name upstream publishes and the aliases stay reachable for old configs.
+var grokWebCatalogIDs = []string{
+	"grok-3", "grok-3-mini", "grok-3-thinking",
+	"grok-4", "grok-4-mini", "grok-4-thinking", "grok-4-heavy",
+	"grok-4.1-mini", "grok-4.1-fast", "grok-4.1-expert", "grok-4.1-thinking",
+	"grok-4.2",
+}
+
+// GrokWebCatalogIDs returns the ids the catalog card should advertise.
+func GrokWebCatalogIDs() []string {
+	return append([]string(nil), grokWebCatalogIDs...)
 }
 
 // ---- credential ----

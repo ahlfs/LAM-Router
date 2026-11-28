@@ -1,9 +1,19 @@
 package routerapi
 
-// Catalog cards for the browser-cookie providers added after the first port
-// batch. Kept in its own file so the transport work and the catalog work can be
-// reviewed apart, and so each new cookie provider adds one block instead of
-// editing a shared literal.
+import (
+	"sort"
+
+	"lamrouter/internal/proxy/executor"
+)
+
+// Catalog cards for the browser-cookie providers.
+//
+// The model list of every card is derived from the executor that actually
+// serves the ids, never written by hand here: a hand-kept list is exactly how
+// the dashboard came to advertise ids the transport could not answer (media ids
+// with no implementation, and Gemini model names that are not in the site's
+// picker). Deriving keeps the card and the capability in one place, so the list
+// the operator reads is the list that runs.
 
 func init() {
 	known := make(map[string]bool, len(KnownCatalogSeeds))
@@ -27,15 +37,7 @@ var webCookieCatalogSeeds = []ProviderDefinition{
 		WebURL:            strPtr("https://www.perplexity.ai"),
 		SupportsCustomURL: false,
 		Status:            map[string]any{"state": "no_connections", "connectedCount": 0},
-		Models: []map[string]any{
-			{"id": "perplexity-web/pplx-auto", "object": "model"},
-			{"id": "perplexity-web/pplx-sonar", "object": "model"},
-			{"id": "perplexity-web/pplx-gpt", "object": "model"},
-			{"id": "perplexity-web/pplx-gemini", "object": "model"},
-			{"id": "perplexity-web/pplx-sonnet", "object": "model"},
-			{"id": "perplexity-web/pplx-opus", "object": "model"},
-			{"id": "perplexity-web/pplx-nemotron", "object": "model"},
-		},
+		Models:            chatModels("perplexity-web", executor.PerplexityModelIDs()),
 	},
 	{
 		ID:                "uc-web",
@@ -46,7 +48,10 @@ var webCookieCatalogSeeds = []ProviderDefinition{
 		WebURL:            strPtr("https://uncensored.com"),
 		SupportsCustomURL: false,
 		Status:            map[string]any{"state": "no_connections", "connectedCount": 0},
-		Models:            ucWebCatalogModels(),
+		Models: unionModels(
+			kindedModels("uc-web", executor.UCImageModelIDs(), "image"),
+			kindedModels("uc-web", executor.UCVideoModelIDs(), "video"),
+		),
 	},
 	{
 		ID:                "grok-web",
@@ -57,7 +62,7 @@ var webCookieCatalogSeeds = []ProviderDefinition{
 		WebURL:            strPtr("https://grok.com"),
 		SupportsCustomURL: false,
 		Status:            map[string]any{"state": "no_connections", "connectedCount": 0},
-		Models:            grokWebCatalogModels(),
+		Models:            chatModels("grok-web", executor.GrokWebCatalogIDs()),
 	},
 	{
 		ID:                "gemini-web",
@@ -68,13 +73,7 @@ var webCookieCatalogSeeds = []ProviderDefinition{
 		WebURL:            strPtr("https://gemini.google.com/app"),
 		SupportsCustomURL: false,
 		Status:            map[string]any{"state": "no_connections", "connectedCount": 0},
-		// Only the mode the app already opens to is advertised: the other UI
-		// modes need a switch this transport cannot verify, and answering under
-		// a label that never ran would be worse than not offering it.
-		Models: []map[string]any{
-			{"id": "gemini-web/gemini-3.1-pro", "object": "model"},
-			{"id": "gemini-web/gemini-image", "object": "model", "kind": "image"},
-		},
+		Models:            geminiWebModels(),
 	},
 	{
 		ID:                "muse-web",
@@ -85,67 +84,76 @@ var webCookieCatalogSeeds = []ProviderDefinition{
 		WebURL:            strPtr("https://muse.ai"),
 		SupportsCustomURL: false,
 		Status:            map[string]any{"state": "no_connections", "connectedCount": 0},
-		Models: []map[string]any{
-			{"id": "muse-web/muse-chat", "object": "model"},
-			{"id": "muse-web/muse-image", "object": "model", "kind": "image"},
-			{"id": "muse-web/muse-video", "object": "model", "kind": "video"},
-		},
+		Models:            museWebModels(),
 	},
 }
 
-// grokWebCatalogModels lists the ids the grok-web transport serves: the chat
-// ids, plus the two Grok Imagine media ids the same endpoint generates.
-func grokWebCatalogModels() []map[string]any {
-	chatIDs := []string{
-		"grok-3", "grok-3-mini", "grok-3-thinking",
-		"grok-4", "grok-4-mini", "grok-4-thinking", "grok-4-heavy",
-		"grok-4.1-mini", "grok-4.1-fast", "grok-4.1-expert", "grok-4.1-thinking",
-		"grok-4.2", "grok-4.20", "grok-4.20-beta",
+// chatModels prefixes each id with the provider and marks it as a chat model.
+func chatModels(provider string, ids []string) []map[string]any {
+	out := make([]map[string]any, 0, len(ids))
+	for _, id := range sortedCopy(ids) {
+		out = append(out, map[string]any{"id": provider + "/" + id, "object": "model"})
 	}
-	models := make([]map[string]any, 0, len(chatIDs)+2)
-	for _, id := range chatIDs {
-		models = append(models, map[string]any{"id": "grok-web/" + id, "object": "model"})
-	}
-	models = append(models,
-		map[string]any{"id": "grok-web/grok-image", "object": "model", "kind": "image"},
-		map[string]any{"id": "grok-web/grok-video", "object": "model", "kind": "video"},
-	)
-	return models
+	return out
 }
 
-// ucWebCatalogModels lists the generation ids the uc-web transport serves. The
-// image and video ids share one provider, so each entry carries its own kind and
-// the dashboard can group them apart.
-func ucWebCatalogModels() []map[string]any {
-	imageIDs := []string{
-		"seedream-v4.5", "seedream-v5", "seedream-v5-flash",
-		"nano-banana-pro-ultra", "nano-banana-pro", "nano-banana", "nano-banana-2",
-		"gpt-image", "gpt-image-2", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst",
-		"wan-2.6-image", "wan-2.7-text-to-image", "wan-2.7-text-to-image-pro",
-		"prefect-pony-xl", "1.0", "1.1", "2.0", "flux-2-max",
-		"SDXL", "realism", "realism-2", "z-image-turbo",
+// kindedModels is chatModels for one media kind, so the dashboard can group
+// image and video entries apart.
+func kindedModels(provider string, ids []string, kind string) []map[string]any {
+	out := make([]map[string]any, 0, len(ids))
+	for _, id := range sortedCopy(ids) {
+		out = append(out, map[string]any{"id": provider + "/" + id, "object": "model", "kind": kind})
 	}
-	videoIDs := []string{
-		"default", "turbo",
-		"wan-2.2-uncensored", "wan-2.2-uncensored-v2",
-		"wan-2.6", "wan-2.6-ultra", "wan-2.7", "wan-2.7-pro",
-		"wan-2.7-uncensored", "wan-2.7-uncensored-v2",
-		"wan-3.0", "wan-3.0-uncensored", "wan-3.0-uncensored-pro",
-		"sora-2", "sora-2-pro", "grok-imagine-video",
-		"bytedance-seedance-2.0", "seedance-2.0-fast",
-		"seedance-2.0-uncensored", "seedance-2.0-fast-uncensored",
-		"seedance-2.0-mini-uncensored", "seedance-2.0-mini-turbo",
-		"seedance-v1.5-pro-uncensored", "seedance-2.5", "seedance-2.5-uncensored",
-		"vidu-q3-uncensored", "av-gen-v2", "cosmos-predict", "minimax-h3",
-		"happyhorse-1.0", "wan/v2.2-a14b",
-	}
+	return out
+}
 
-	models := make([]map[string]any, 0, len(imageIDs)+len(videoIDs))
-	for _, id := range imageIDs {
-		models = append(models, map[string]any{"id": "uc-web/" + id, "object": "model", "kind": "image"})
+func unionModels(groups ...[]map[string]any) []map[string]any {
+	var out []map[string]any
+	for _, g := range groups {
+		out = append(out, g...)
 	}
-	for _, id := range videoIDs {
-		models = append(models, map[string]any{"id": "uc-web/" + id, "object": "model", "kind": "video"})
+	return out
+}
+
+// geminiWebModels splits the served ids into chat modes and the image id. The
+// ids come from the executor, so the picker entries and the card cannot drift.
+func geminiWebModels() []map[string]any {
+	var chat, image []string
+	for _, id := range executor.GeminiWebModelIDs() {
+		if id == "gemini-image" {
+			image = append(image, id)
+			continue
+		}
+		chat = append(chat, id)
 	}
-	return models
+	return unionModels(
+		chatModels("gemini-web", chat),
+		kindedModels("gemini-web", image, "image"),
+	)
+}
+
+// museWebModels marks the two media ids the muse transport also serves.
+func museWebModels() []map[string]any {
+	var chat, image, video []string
+	for _, id := range executor.MuseModelIDs() {
+		switch id {
+		case "muse-image":
+			image = append(image, id)
+		case "muse-video":
+			video = append(video, id)
+		default:
+			chat = append(chat, id)
+		}
+	}
+	return unionModels(
+		chatModels("muse-web", chat),
+		kindedModels("muse-web", image, "image"),
+		kindedModels("muse-web", video, "video"),
+	)
+}
+
+func sortedCopy(ids []string) []string {
+	out := append([]string(nil), ids...)
+	sort.Strings(out)
+	return out
 }

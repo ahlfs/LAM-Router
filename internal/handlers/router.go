@@ -172,6 +172,11 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) {
 	// identical. `/raw` is the framed document itself.
 	r.HandleFunc("/prompt-inject/raw", webdist.ServePromptInject)
 
+	// Browser-cookie login page. Self-contained, outside the React bundle, so a
+	// provider can be connected without touching a shell.
+	r.HandleFunc("/web-login", webdist.ServeWebLogin)
+	r.HandleFunc("/web-login/raw", webdist.ServeWebLogin)
+
 	r.HandleFunc("/api/hello", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(constants.HeaderContentType, constants.ContentTypeJSON)
 		w.WriteHeader(http.StatusOK)

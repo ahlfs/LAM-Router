@@ -51,6 +51,15 @@ func mitmDisable(_ *cli.Context) error {
 // session, and store it as a connection. The router owns the browser and the
 // database, so the CLI only needs the local admin token.
 func cmdWebLogin(c *cli.Context) error {
+	// urfave/cli only parses flags that come before the positional argument. A
+	// trailing "--timeout" is silently ignored, which sends someone hunting for a
+	// bug in the login flow instead of in their command line.
+	for _, arg := range c.Args().Slice() {
+		if strings.HasPrefix(arg, "-") {
+			return fmt.Errorf("put flags before the provider name, for example: lam-router web-login --timeout 5m %s", c.Args().First())
+		}
+	}
+
 	provider := c.Args().First()
 	if provider == "" {
 		provider = "deepseek-web"

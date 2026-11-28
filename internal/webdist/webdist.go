@@ -37,6 +37,21 @@ func ServePromptInject(w http.ResponseWriter, req *http.Request) {
 	_, _ = w.Write(data)
 }
 
+// ServeWebLogin serves the standalone browser-login admin page.
+// Like the prompt-inject page it lives outside the React bundle, so the login
+// flow ships without a frontend build.
+func ServeWebLogin(w http.ResponseWriter, req *http.Request) {
+	data, err := distFS.ReadFile("dist/web-login.html")
+	if err != nil {
+		http.Error(w, "web login page not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
 // RegisterWebUI mounts the embedded React dashboard static files on the chi router.
 // If a requested file doesn't exist, it falls back to index.html to support SPA client-side routing.
 func RegisterWebUI(r chi.Router) {

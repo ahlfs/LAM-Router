@@ -106,12 +106,137 @@ var webLoginProviders = map[string]struct {
 	},
 }
 
+// webLoginResult is what a finished login produced, minus the credential itself.
+type webLoginResult struct {
+	Connection string
+	Preview    string
+	Length     int
+	Message    string
+}
+
+// executeWebLogin runs the three observable steps for one provider: harvest,
+// verify against the live upstream, then store. The credential value never
+// leaves this function.
+func (h *RouterAPIHandler) executeWebLogin(ctx context.Context, provider string, timeout time.Duration) (webLoginResult, error) {
+	var result webLoginResult
+
+	spec, ok := webLoginProviders[provider]
+	if !ok {
+		return result, fmt.Errorf("provider %q has no web-login flow", provider)
+	}
+
+	log.Info("weblogin", "harvest started", "provider", provider, "timeout", timeout)
+	token, err := spec.Harvest(ctx, timeout)
+	if err != nil {
+		log.Warn("weblogin", "harvest failed", "provider", provider, "error", err)
+		return result, err
+	}
+
+	// Verify before storing: a token that cannot buy an access token is useless.
+	probeCtx, cancelProbe := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+	defer cancelProbe()
+	if spec.Verify != nil {
+		if err := spec.Verify(probeCtx, token); err != nil {
+			log.Warn("weblogin", "harvested credential rejected upstream",
+				"provider", provider, "cookies", webcookie.CookieNames(token), "error", err)
+			return result, fmt.Errorf("harvested a credential but the upstream rejected it: %w", err)
+		}
+	}
+
+	connID := "conn-" + provider + "-weblogin"
+	if err := h.storeWebLoginConnection(provider, spec.Name, token); err != nil {
+		return result, err
+	}
+
+	preview := token
+	if len(preview) > 8 {
+		preview = preview[:8]
+	}
+	log.Info("weblogin", "connection stored", "provider", provider, "connection", connID)
+
+	result.Connection = connID
+	result.Preview = preview + "..."
+	result.Length = len(token)
+	result.Message = "Signed in and verified. The session is stored as an active connection."
+	return result, nil
+}
+
+// storeWebLoginConnection writes one harvested session to both tables the
+// feature spans: `providers` is what the dashboard lists on the provider detail
+// page, `providerConnections` is what the router resolves upstreams from. Add
+// Connection writes both, so a harvested session must too — storing only the
+// routing table left the card reading "connected" beside an empty list.
+func (h *RouterAPIHandler) storeWebLoginConnection(provider, name, token string) error {
+	connID := "conn-" + provider + "-weblogin"
+	payload, err := json.Marshal(map[string]any{"apiKey": token})
+	if err != nil {
+		return fmt.Errorf("failed to store the connection: %w", err)
+	}
+
+	baseURL, category, protocol := "", "web_cookie", "openai"
+	for _, def := range h.buildCatalog() {
+		if strings.EqualFold(def.ID, provider) {
+			category = def.Category
+			protocol = def.Protocol
+			if def.DefaultBaseURL != nil {
+				baseURL = *def.DefaultBaseURL
+			}
+			break
+		}
+	}
+
+	tx, err := h.db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to store the connection: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err = tx.Exec(`
+INSERT INTO providerConnections (id, provider, authType, name, isActive, data, createdAt, updatedAt)
+VALUES (?, ?, 'cookie', ?, 1, ?, datetime('now'), datetime('now'))
+ON CONFLICT(id) DO UPDATE SET
+    data = excluded.data,
+    authType = excluded.authType,
+    name = excluded.name,
+    isActive = 1,
+    updatedAt = datetime('now')`,
+		connID, provider, name, string(payload)); err != nil {
+		return fmt.Errorf("failed to store the connection: %w", err)
+	}
+
+	if _, err = tx.Exec(`
+INSERT INTO providers (id, provider_id, name, category, protocol, base_url, api_key, enabled, created_at)
+VALUES (?, ?, ?, ?, ?, NULLIF(?, ''), ?, 1, ?)
+ON CONFLICT(id) DO UPDATE SET
+    provider_id = excluded.provider_id,
+    name = excluded.name,
+    category = excluded.category,
+    protocol = excluded.protocol,
+    base_url = excluded.base_url,
+    api_key = excluded.api_key,
+    enabled = 1`,
+		connID, provider, name, category, protocol, baseURL, token,
+		time.Now().UnixMilli()); err != nil {
+		return fmt.Errorf("failed to store the connection: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to store the connection: %w", err)
+	}
+	return nil
+}
+
 // HandleProviderWebLogin opens a browser, harvests a session credential, verifies
 // it upstream, and stores it as an active connection.
+//
+// With "async": true it returns 202 and a job id immediately; the dashboard
+// polls /v1/providers/web-login/job for the outcome. Without it the call blocks
+// until the sign-in finishes, which is what the CLI wants.
 func (h *RouterAPIHandler) HandleProviderWebLogin(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Provider       string `json:"provider"`
 		TimeoutSeconds int    `json:"timeoutSeconds"`
+		Async          bool   `json:"async"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Invalid JSON body")
@@ -138,59 +263,58 @@ func (h *RouterAPIHandler) HandleProviderWebLogin(w http.ResponseWriter, r *http
 		timeout = 15 * time.Minute
 	}
 
+	if body.Async {
+		if jobID, running := findRunningWebLoginJob(provider); running {
+			handlerutil.WriteJSON(w, http.StatusAccepted, map[string]any{
+				"ok":           true,
+				"jobId":        jobID,
+				"provider":     provider,
+				"state":        "running",
+				"name":         spec.Name,
+				"instructions": spec.Instructions,
+				"pollUrl":      "/v1/providers/web-login/job?id=" + jobID,
+				"reused":       true,
+				"message":      "A login window for this provider is already open, so the running job was reused. Starting a second harvest would clear the profile the first one is signing into.",
+			})
+			return
+		}
+		jobID := h.startWebLogin(r.Context(), provider, timeout)
+		handlerutil.WriteJSON(w, http.StatusAccepted, map[string]any{
+			"ok":           true,
+			"jobId":        jobID,
+			"provider":     provider,
+			"state":        "running",
+			"name":         spec.Name,
+			"instructions": spec.Instructions,
+			"pollUrl":      "/v1/providers/web-login/job?id=" + jobID,
+			"warning":      "Browser-session credentials grant full account access. Keep the dashboard bound to loopback.",
+		})
+		return
+	}
+
+	if _, running := findRunningWebLoginJob(provider); running {
+		handlerutil.WriteJSONError(w, http.StatusConflict,
+			"A login window for this provider is already open. Start the request with async=true to poll that job, or finish the open window.")
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
-	log.Info("weblogin", "harvest started", "provider", provider, "timeout", timeout)
-	token, err := spec.Harvest(ctx, timeout)
+	result, err := h.executeWebLogin(ctx, provider, timeout)
 	if err != nil {
-		log.Warn("weblogin", "harvest failed", "provider", provider, "error", err)
-		handlerutil.WriteJSONError(w, http.StatusRequestTimeout, err.Error())
+		handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-
-	// Verify before storing: a token that cannot buy an access token is useless.
-	probeCtx, cancelProbe := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
-	defer cancelProbe()
-	if spec.Verify != nil {
-		if err := spec.Verify(probeCtx, token); err != nil {
-			log.Warn("weblogin", "harvested credential rejected upstream", "provider", provider, "error", err)
-			handlerutil.WriteJSONError(w, http.StatusBadGateway,
-				fmt.Sprintf("Harvested a credential but the upstream rejected it: %v", err))
-			return
-		}
-	}
-
-	connID := "conn-" + provider + "-weblogin"
-	payload, _ := json.Marshal(map[string]any{"apiKey": token})
-	_, err = h.db.Exec(`
-INSERT INTO providerConnections (id, provider, authType, name, isActive, data, createdAt, updatedAt)
-VALUES (?, ?, 'cookie', ?, 1, ?, datetime('now'), datetime('now'))
-ON CONFLICT(id) DO UPDATE SET
-    data = excluded.data,
-    authType = excluded.authType,
-    isActive = 1,
-    updatedAt = datetime('now')`,
-		connID, provider, spec.Name, string(payload))
-	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to store the connection: %v", err))
-		return
-	}
-
-	preview := token
-	if len(preview) > 8 {
-		preview = preview[:8]
-	}
-	log.Info("weblogin", "connection stored", "provider", provider, "connection", connID)
 
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok":                true,
 		"provider":          provider,
-		"connection":        connID,
+		"connection":        result.Connection,
 		"stored":            true,
 		"verified":          true,
-		"credentialPreview": preview + "...",
-		"credentialLength":  len(token),
+		"credentialPreview": result.Preview,
+		"credentialLength":  result.Length,
 		"warning":           "Browser-session credentials grant full account access. Keep the dashboard bound to loopback.",
 	})
 }

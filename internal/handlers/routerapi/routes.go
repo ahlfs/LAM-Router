@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"os/exec"
 	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"lamrouter/internal/db"
@@ -264,6 +266,7 @@ CREATE TABLE IF NOT EXISTS model_health (
 		_, _ = dbConn.Exec(promptinject.ComboSettingsSchema)
 		_ = promptinject.BackfillComboSettings(dbConn)
 		repairModelContextWindows(dbConn)
+		healWebCookieDashboardRows(dbConn)
 		_, _ = dbConn.Exec(`ALTER TABLE apiKeys ADD COLUMN isActive INTEGER DEFAULT 1`)
 		_, _ = dbConn.Exec(`ALTER TABLE apiKeys ADD COLUMN enabled INTEGER DEFAULT 1`)
 
@@ -308,6 +311,52 @@ func migrateRequestLogAPIKeys(dbConn *sql.DB) {
 		models.NoClientKeyName, models.NoClientKeyID)
 	_, _ = dbConn.Exec(`UPDATE request_logs SET api_key_name = ? WHERE api_key_id LIKE 'unmatched:%'`,
 		models.UnknownClientKeyName)
+}
+
+// healWebCookieDashboardRows mirrors cookie sessions stored before both tables
+// were written. Those rows live in providerConnections only, so the router used
+// them while the dashboard showed the provider as connected with an empty
+// connection list. Base URLs come from the catalog cards rather than NULL so the
+// repaired rows behave exactly like newly harvested ones. Idempotent: rows that
+// already exist in `providers` are skipped.
+func healWebCookieDashboardRows(dbConn *sql.DB) {
+	baseURLs := make(map[string]string, len(webCookieCatalogSeeds))
+	for _, s := range webCookieCatalogSeeds {
+		if s.DefaultBaseURL != nil {
+			baseURLs[s.ID] = *s.DefaultBaseURL
+		}
+	}
+
+	rows, err := dbConn.Query(`SELECT c.id, c.provider, COALESCE(c.name, c.provider), COALESCE(c.data, '')
+		FROM providerConnections c
+		WHERE c.authType = 'cookie'
+		  AND NOT EXISTS (SELECT 1 FROM providers p WHERE p.id = c.id)`)
+	if err != nil {
+		return
+	}
+	type orphan struct{ id, provider, name, data string }
+	var found []orphan
+	for rows.Next() {
+		var o orphan
+		if err := rows.Scan(&o.id, &o.provider, &o.name, &o.data); err == nil {
+			found = append(found, o)
+		}
+	}
+	rows.Close()
+
+	for _, o := range found {
+		var blob struct {
+			APIKey string `json:"apiKey"`
+		}
+		_ = json.Unmarshal([]byte(o.data), &blob)
+		if blob.APIKey == "" {
+			continue
+		}
+		_, _ = dbConn.Exec(`
+INSERT OR IGNORE INTO providers (id, provider_id, name, category, protocol, base_url, api_key, enabled, created_at)
+VALUES (?, ?, ?, 'web_cookie', 'openai', NULLIF(?, ''), ?, 1, ?)`,
+			o.id, o.provider, o.name, baseURLs[o.provider], blob.APIKey, time.Now().UnixMilli())
+	}
 }
 
 // repairModelContextWindows fixes provider_models rows written by older syncs that
@@ -445,6 +494,7 @@ func RegisterV1Routes(r chi.Router, repo *db.Repo, ts *shared.TokenSaverConfig) 
 			}
 			h.HandleProviderWebLogin(w, req)
 		})
+		admin.HandleFunc("/v1/providers/web-login/job", h.HandleProviderWebLoginJob)
 		admin.HandleFunc("/v1/providers/{providerId}", func(w http.ResponseWriter, req *http.Request) {
 			if req.Method == http.MethodGet {
 				h.HandleProviderGet(w, req)

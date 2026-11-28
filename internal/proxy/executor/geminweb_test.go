@@ -201,8 +201,8 @@ func TestGeminiWebRejections(t *testing.T) {
 
 	other := base()
 	other["model"] = "gemini-3.7-flash"
-	if err := post(other); err == nil || !strings.Contains(err.Error(), "cannot be verified") {
-		t.Errorf("an unverifiable model must be rejected, got %v", err)
+	if err := post(other); err == nil || !strings.Contains(err.Error(), "not one of the modes this transport serves") {
+		t.Errorf("an unserved model id must be rejected, got %v", err)
 	}
 
 	// "minimal" effort is a no-op for a non-thinking transport, so it passes
@@ -452,11 +452,146 @@ func TestGeminiWebAnonymousSessionIsRejected(t *testing.T) {
 	if err == nil {
 		t.Fatal("an anonymous session must be rejected")
 	}
-	if !strings.Contains(strings.ToLower(err.Error()), "not signed in") {
+	if !strings.Contains(strings.ToLower(err.Error()), "signed-out gemini page") {
 		t.Errorf("error does not name the anonymous session: %v", err)
 	}
 
 	if perr := ProbeGeminiWeb(ctx, "__Secure-1PSID=stale"); perr == nil {
 		t.Error("the probe must also reject an anonymous session")
+	}
+}
+
+// geminiModeFixture reproduces the live model picker: a button whose label shows
+// the active mode, and option elements whose data-test-id is build-hashed for
+// every entry except Auto. With unlocked=false the page behaves like a signed-out
+// visitor: the options render, a click is accepted, and nothing changes.
+func geminiModeFixture(t *testing.T, unlocked bool) *httptest.Server {
+	t.Helper()
+	page := fmt.Sprintf(`<!doctype html><html><body>
+<div id="composer-host"><div class="ql-editor" contenteditable="true"></div></div>
+<button data-test-id="bard-mode-menu-button">Auto</button>
+<div id="menu" hidden></div>
+<script>
+const unlocked = %t;
+const modes = [
+  ['h0', 'auto', 'Auto', 'Adapts to your needs'],
+  ['', 'hydrogen', 'Everyday help', '4 Hydrogen'],
+  ['', 'neon', 'Deeper analysis', '4 Neon'],
+  ['', 'carbon', 'Code & complex work', '4 Carbon'],
+];
+let active = 'auto';
+const button = document.querySelector('[data-test-id="bard-mode-menu-button"]');
+const menu = document.getElementById('menu');
+function render() {
+  menu.innerHTML = '';
+  for (const [suffix, marker, title, sub] of modes) {
+    const el = document.createElement('div');
+    el.setAttribute('data-test-id', 'bard-mode-option-' + suffix);
+    el.setAttribute('role', 'menuitemradio');
+    el.setAttribute('aria-checked', marker === active ? 'true' : 'false');
+    el.textContent = title + ' ' + sub;
+    el.addEventListener('click', () => {
+      if (!unlocked) return;
+      active = marker;
+      button.textContent = title;
+      render();
+      menu.hidden = true;
+    });
+    menu.appendChild(el);
+  }
+}
+button.addEventListener('click', () => { render(); menu.hidden = false; });
+</script></body></html>`, unlocked)
+
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, page)
+	}))
+}
+
+// TestGeminiSelectModeConfirms proves the switch is verified, not assumed: the
+// option has to report itself checked after the click.
+func TestGeminiSelectModeConfirms(t *testing.T) {
+	requireBrowser(t)
+	srv := geminiModeFixture(t, true)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	sess, err := webdriver.Launch(ctx, webdriver.Options{})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	defer sess.Close()
+	if err := sess.Navigate(ctx, srv.URL, 30*time.Second); err != nil {
+		t.Fatalf("navigate: %v", err)
+	}
+
+	mode, ok := geminiWebResolveMode("gemini-4-hydrogen")
+	if !ok {
+		t.Fatal("gemini-4-hydrogen must resolve")
+	}
+	if err := geminiSelectMode(sess, ctx, mode); err != nil {
+		t.Fatalf("a selectable mode must confirm: %v", err)
+	}
+
+	// Auto is the mode the page already opens to, so it needs no interaction.
+	auto, _ := geminiWebResolveMode("auto")
+	if err := geminiSelectMode(sess, ctx, auto); err != nil {
+		t.Fatalf("auto must be a no-op: %v", err)
+	}
+}
+
+// TestGeminiSelectModeFailsClosed covers the signed-out page: the option exists
+// but never becomes active, so the request must fail with an explanation instead
+// of answering under a mode that did not run.
+func TestGeminiSelectModeFailsClosed(t *testing.T) {
+	requireBrowser(t)
+	srv := geminiModeFixture(t, false)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	sess, err := webdriver.Launch(ctx, webdriver.Options{})
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	defer sess.Close()
+	if err := sess.Navigate(ctx, srv.URL, 30*time.Second); err != nil {
+		t.Fatalf("navigate: %v", err)
+	}
+
+	mode, _ := geminiWebResolveMode("gemini-4-neon")
+	err = geminiSelectMode(sess, ctx, mode)
+	if err == nil {
+		t.Fatal("a mode that never became active must fail closed")
+	}
+	if !strings.Contains(err.Error(), "plan-gated") {
+		t.Errorf("failure must name the reason, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "gemini-4-hydrogen") {
+		t.Errorf("failure must name a mode that works instead, got %v", err)
+	}
+}
+
+// TestGeminiModelIDsMatchPicker locks the catalog ids to the picker entries, so
+// a per-version name can never creep back in.
+func TestGeminiModelIDsMatchPicker(t *testing.T) {
+	got := GeminiWebModelIDs()
+	want := []string{"auto", "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-image"}
+	if len(got) != len(want) {
+		t.Fatalf("ids = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("ids = %v, want %v", got, want)
+		}
+	}
+	// The id the previous build advertised still has to resolve, to the mode it
+	// always actually used.
+	if m, ok := geminiWebResolveMode("gemini-3.1-pro"); !ok || m.ID != "auto" {
+		t.Errorf("gemini-3.1-pro must alias auto, got %v ok=%v", m.ID, ok)
 	}
 }

@@ -33,17 +33,35 @@ func TestDomainMatches(t *testing.T) {
 
 func TestCookieHeaderKeepsOnlyWantedNames(t *testing.T) {
 	jar := []*network.Cookie{
-		{Name: "__client", Value: "abc"},
-		{Name: "__client_uat", Value: "1700000000"},
-		{Name: "cf_clearance", Value: "clear"},
-		{Name: "analytics", Value: "should-not-appear"},
+		{Name: "__client", Value: "abc", Domain: ".uncensored.com", Path: "/"},
+		{Name: "__client_uat", Value: "1700000000", Domain: ".uncensored.com", Path: "/"},
+		{Name: "cf_clearance", Value: "clear", Domain: ".uncensored.com", Path: "/"},
+		{Name: "analytics", Value: "should-not-appear", Domain: ".uncensored.com", Path: "/"},
 		// A duplicate name must appear once.
-		{Name: "__client", Value: "duplicate"},
+		{Name: "__client", Value: "duplicate", Domain: ".uncensored.com", Path: "/"},
 	}
 	got := cookieHeader(jar, map[string]bool{
 		"__client": true, "__client_uat": true, "cf_clearance": true,
-	})
+	}, ".uncensored.com")
 	want := "__client=abc; __client_uat=1700000000; cf_clearance=clear"
+	if got != want {
+		t.Fatalf("cookieHeader = %q, want %q", got, want)
+	}
+}
+
+// A browser jar is shared by every site: the same cookie name exists on sibling
+// hosts and on several paths. Sending a sibling's value makes the session fail
+// in a way that looks unrelated to the cookie, so the domain and path are part
+// of the selection.
+func TestCookieHeaderPicksTheMostSpecificCookie(t *testing.T) {
+	jar := []*network.Cookie{
+		{Name: "SID", Value: "youtube", Domain: ".youtube.com", Path: "/"},
+		{Name: "SID", Value: "google", Domain: ".google.com", Path: "/"},
+		{Name: "SID", Value: "deep", Domain: ".google.com", Path: "/app"},
+		{Name: "HSID", Value: "accounts", Domain: "accounts.google.com", Path: "/"},
+	}
+	got := cookieHeader(jar, map[string]bool{"SID": true, "HSID": true}, ".google.com")
+	want := "SID=deep; HSID=accounts"
 	if got != want {
 		t.Fatalf("cookieHeader = %q, want %q", got, want)
 	}

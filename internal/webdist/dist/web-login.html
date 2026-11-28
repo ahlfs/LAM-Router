@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Browser Login · LAM Router</title>
+<script>
+  /* Embedded mode: /web-login?embed=1 renders only the provider cards, so the
+     providers screen can show this page inside its own panel. Same markup,
+     same handlers, one source of truth. */
+  try {
+    if (new URLSearchParams(window.location.search).get("embed") === "1") {
+      document.documentElement.classList.add("embed");
+    }
+  } catch (e) {}
+</script>
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --bg: #08090a;
+    --fg: #f7f8f8;
+    --muted: #8a8f98;
+    --card: rgba(255,255,255,.024);
+    --border: rgba(255,255,255,.08);
+    --field: rgba(255,255,255,.03);
+    --primary: #5e6ad2;
+    --green: #10b981;
+    --amber: #f59e0b;
+    --red: #ef4444;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); }
+  body {
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    color: var(--fg);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    padding: 32px 24px 64px;
+  }
+  .wrap { max-width: 880px; margin: 0 auto; }
+
+  .eyebrow {
+    margin: 0; font-size: 10px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: .16em; color: var(--muted); opacity: .8;
+  }
+  h1 { margin: 6px 0 0; font-size: 24px; font-weight: 700; letter-spacing: -.02em; line-height: 1.15; }
+  .sub { margin: 8px 0 0; font-size: 12.5px; color: var(--muted); max-width: 620px; }
+  a { color: var(--fg); text-decoration: none; border-bottom: 1px solid var(--border); }
+  a:hover { border-color: var(--primary); }
+
+  .notice {
+    margin-top: 18px; padding: 11px 14px; border-radius: 10px;
+    border: 1px solid rgba(245,158,11,.3); background: rgba(245,158,11,.07);
+    font-size: 11.5px; color: #f3d9a4; line-height: 1.6;
+  }
+  .notice strong { color: #fde8bf; font-weight: 600; }
+
+  .stack { display: flex; flex-direction: column; gap: 12px; margin-top: 22px; }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px 18px;
+  }
+  .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+  .card-title { margin: 0; font-size: 13.5px; font-weight: 600; letter-spacing: -.01em; }
+  .card-id { margin: 2px 0 0; font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .card-hint { margin: 10px 0 0; font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
+    font-size: 10px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
+    padding: 3px 8px; border-radius: 999px;
+    border: 1px solid var(--border); color: var(--muted); background: transparent;
+    white-space: nowrap;
+  }
+  .pill.on { color: var(--green); border-color: rgba(16,185,129,.35); background: rgba(16,185,129,.09); }
+  .pill.warn { color: var(--amber); border-color: rgba(245,158,11,.35); background: rgba(245,158,11,.09); }
+  .dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+
+  .row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-top: 14px; }
+  .row .spacer { flex: 1; }
+
+  button.btn {
+    font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+    border-radius: 9px; padding: 7px 14px; border: 1px solid transparent;
+    background: var(--primary); color: #fff; transition: filter .15s, opacity .15s;
+  }
+  button.btn:hover { filter: brightness(1.1); }
+  button.btn:disabled { opacity: .45; cursor: default; filter: none; }
+  button.ghost {
+    background: transparent; color: var(--muted);
+    border: 1px solid var(--border);
+  }
+  button.ghost:hover { color: var(--fg); }
+
+  .status {
+    margin-top: 12px; padding: 10px 12px; border-radius: 9px;
+    border: 1px solid var(--border); background: var(--field);
+    font-size: 11.5px; line-height: 1.6; color: var(--muted);
+    display: none;
+  }
+  .status.show { display: block; }
+  .status.running { border-color: rgba(94,106,210,.4); background: rgba(94,106,210,.08); color: #c3c8f0; }
+  .status.done { border-color: rgba(16,185,129,.35); background: rgba(16,185,129,.07); color: #a7f3d0; }
+  .status.error { border-color: rgba(239,68,68,.35); background: rgba(239,68,68,.07); color: #fecaca; }
+  .status .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+
+  .spin {
+    display: inline-block; width: 9px; height: 9px; margin-right: 6px;
+    border: 1.5px solid currentColor; border-top-color: transparent; border-radius: 50%;
+    animation: spin .7s linear infinite; vertical-align: -1px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .manual {
+    margin-top: 26px; padding: 14px 16px; border-radius: 12px;
+    border: 1px dashed var(--border); font-size: 11.5px; color: var(--muted); line-height: 1.65;
+  }
+  .manual code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+    background: var(--field); border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px;
+    color: var(--fg);
+  }
+  .manual h2 { margin: 0 0 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .12em; color: var(--fg); }
+  .empty { padding: 22px; text-align: center; color: var(--muted); font-size: 12px; }
+
+  /* Embedded mode: the surrounding panel owns the title bar and the padding. */
+  html.embed body { padding: 14px 16px 24px; background: var(--bg); }
+  html.embed .wrap { max-width: none; }
+  html.embed .eyebrow, html.embed h1, html.embed .sub,
+  html.embed .notice, html.embed .manual { display: none; }
+  html.embed .stack { margin-top: 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="eyebrow">Providers</p>
+  <h1>Browser login</h1>
+  <p class="sub">
+    These providers issue no API key. Their credential is the session your browser holds after you sign in.
+    Press the button, a Chromium window opens <em>on the machine running the router</em>, sign in there, and the
+    session is captured, verified, and stored automatically.
+  </p>
+
+  <div class="notice">
+    <strong>A browser window opens on the router host, not in this tab.</strong>
+    If this dashboard is on a remote machine, the window appears on that machine's screen instead.
+    Never paste a password or a verification code into this page &mdash; the router does not ask for one.
+  </div>
+
+  <div class="stack" id="list">
+    <div class="card"><div class="empty">Loading providers…</div></div>
+  </div>
+
+  <div class="manual">
+    <h2>Manual alternative</h2>
+    A cookie provider also accepts a pasted credential: its card in the dashboard takes the raw cookie header
+    (or the site's session token) in the Key field. Browser login is preferred because the credential is verified
+    against the live upstream before it is stored, so a dead session is never saved.
+    From a shell the same flow is <code>./bin/lam-router web-login --timeout 5m &lt;provider&gt;</code>.
+  </div>
+</div>
+
+<script>
+(function () {
+  var listEl = document.getElementById("list");
+  var POLL_MS = 1500;
+  var jobs = {}; // provider -> { id, startedAt, timer }
+
+  // The provider screen opens this page with ?provider=<id>&autostart=1 from the
+  // button beside "Add connection". That trims the list to the one flow the
+  // operator asked for and opens the browser without a second click.
+  var params = new URLSearchParams(window.location.search);
+  var focusProvider = (params.get("provider") || "").toLowerCase();
+  var autoStart = params.get("autostart") === "1";
+  var autoStarted = false;
+
+  function api(path, options) {
+    return fetch(path, Object.assign({ credentials: "same-origin", headers: { "Content-Type": "application/json" } }, options || {}))
+      .then(function (res) {
+        return res.text().then(function (text) {
+          var body = null;
+          try { body = text ? JSON.parse(text) : null; } catch (e) { body = null; }
+          if (!res.ok) {
+            var msg = (body && (body.error || body.message)) || text || ("HTTP " + res.status);
+            var err = new Error(msg);
+            err.status = res.status;
+            throw err;
+          }
+          return body;
+        });
+      });
+  }
+
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function render(providers) {
+    listEl.innerHTML = "";
+    if (!providers.length) {
+      var empty = el("div", "card");
+      empty.appendChild(el("div", "empty", "No provider on this router offers a browser login."));
+      listEl.appendChild(empty);
+      return;
+    }
+
+    providers.forEach(function (p) {
+      var card = el("div", "card");
+      var head = el("div", "card-head");
+
+      var left = el("div");
+      left.appendChild(el("h2", "card-title", p.name || p.provider));
+      left.appendChild(el("p", "card-id", p.provider));
+
+      var pill = el("span", "pill");
+      if (p.connectedCount > 0) {
+        pill.className = "pill on";
+        pill.appendChild(el("span", "dot"));
+        pill.appendChild(document.createTextNode(p.connectedCount + " connected"));
+      } else {
+        pill.appendChild(el("span", "dot"));
+        pill.appendChild(document.createTextNode("no session"));
+      }
+
+      head.appendChild(left);
+      head.appendChild(pill);
+      card.appendChild(head);
+
+      if (p.instructions) card.appendChild(el("p", "card-hint", p.instructions));
+
+      var row = el("div", "row");
+      var btn = el("button", "btn", "Open browser & sign in");
+      btn.type = "button";
+      row.appendChild(btn);
+
+      if (p.loginUrl) {
+        var link = el("a", "ghost btn", "Open login page in this tab");
+        link.href = p.loginUrl;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.style.display = "inline-block";
+        row.appendChild(link);
+      }
+      card.appendChild(row);
+
+      var status = el("div", "status");
+      card.appendChild(status);
+      listEl.appendChild(card);
+
+      btn.addEventListener("click", function () { start(p, btn, status); });
+
+      var existing = jobs[p.provider];
+      if (existing) {
+        btn.disabled = true;
+        status.className = "status show running";
+        status.innerHTML = '<span class="spin"></span>Waiting for the sign-in to finish in the browser window…';
+        poll(p.provider, btn, status, existing);
+      }
+    });
+  }
+
+  function setStatus(status, kind, html) {
+    status.className = "status show " + kind;
+    status.innerHTML = html;
+  }
+
+  function start(p, btn, status) {
+    btn.disabled = true;
+    setStatus(status, "running", '<span class="spin"></span>Starting the browser…');
+
+    api("/v1/providers/web-login", {
+      method: "POST",
+      body: JSON.stringify({ provider: p.provider, async: true, timeoutSeconds: 300 })
+    }).then(function (body) {
+      if (!body || !body.jobId) throw new Error("The router did not return a job id.");
+      setStatus(status, "running",
+        '<span class="spin"></span>Waiting for the sign-in. A Chromium window should now be open on the router host. ' +
+        'This window closes by itself once the session is read.');
+      jobs[p.provider] = { id: body.jobId, startedAt: Date.now(), missing: 0 };
+      poll(p.provider, btn, status, jobs[p.provider]);
+    }).catch(function (err) {
+      btn.disabled = false;
+      if (err.status === 401 || err.status === 403) {
+        setStatus(status, "error", "Not signed in to the dashboard. <a href=\"/\">Open the dashboard</a> and sign in first.");
+        return;
+      }
+      setStatus(status, "error", escapeHtml(err.message));
+    });
+  }
+
+  function poll(provider, btn, status, job) {
+    var elapsed = Math.round((Date.now() - job.startedAt) / 1000);
+    api("/v1/providers/web-login/job?id=" + encodeURIComponent(job.id)).then(function (body) {
+      if (body.state === "done") {
+        delete jobs[provider];
+        btn.disabled = false;
+        setStatus(status, "done",
+          escapeHtml(body.message || "Session stored.") +
+          (body.connection ? ' <span class="mono">' + escapeHtml(body.connection) + "</span>" : "") +
+          (body.credentialLength ? " · " + body.credentialLength + " chars" : "") +
+          (isEmbedded() ? "" : '<br /><a href="/providers">Back to providers</a>'));
+        notifyParent("done", provider, body.message);
+        load();
+        return;
+      }
+      if (body.state === "error") {
+        delete jobs[provider];
+        btn.disabled = false;
+        setStatus(status, "error", escapeHtml(body.message || "The login failed.") + "<br />You can try again, or paste the cookie manually in the provider card.");
+        notifyParent("error", provider, body.message);
+        return;
+      }
+      setStatus(status, "running",
+        '<span class="spin"></span>Waiting for the sign-in · ' + Math.round((Date.now() - job.startedAt) / 1000) + "s elapsed. " +
+        "Sign in inside the Chromium window on the router host; it closes by itself when the session is read.");
+      job.timer = setTimeout(function () { poll(provider, btn, status, job); }, POLL_MS);
+    }).catch(function (err) {
+      if (err.status === 404) {
+        delete jobs[provider];
+        btn.disabled = false;
+        setStatus(status, "error", "This login job expired. Start it again.");
+        return;
+      }
+      job.missing = (job.missing || 0) + 1;
+      if (job.missing > 5) {
+        delete jobs[provider];
+        btn.disabled = false;
+        setStatus(status, "error", escapeHtml(err.message));
+        return;
+      }
+      job.timer = setTimeout(function () { poll(provider, btn, status, job); }, POLL_MS * 2);
+    });
+  }
+
+  function isEmbedded() {
+    return document.documentElement.classList.contains("embed");
+  }
+
+  // In embedded mode the enclosing panel listens for this and closes itself.
+  function notifyParent(state, provider, message) {
+    if (!isEmbedded() || window.parent === window) return;
+    try {
+      window.parent.postMessage(
+        { type: "lr-weblogin", state: state, provider: provider, message: message || "" },
+        window.location.origin
+      );
+    } catch (e) { /* reporting is best-effort */ }
+  }
+
+  function escapeHtml(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function load() {
+    Promise.all([
+      api("/v1/providers/catalog").catch(function () { return null; }),
+      api("/v1/providers/web-login")
+    ]).then(function (results) {
+      var catalog = results[0] || {};
+      var flows = (results[1] && results[1].data) || [];
+
+      var counts = {};
+      var cookieCards = (catalog.categories && catalog.categories.web_cookie) || [];
+      cookieCards.forEach(function (card) {
+        var n = (card.status && card.status.connectedCount) || (card.connections ? card.connections.length : 0);
+        counts[card.id] = n;
+      });
+
+      var providers = flows.map(function (flow) {
+        return {
+          provider: flow.provider,
+          name: flow.name,
+          loginUrl: flow.loginUrl,
+          instructions: flow.instructions,
+          connectedCount: counts[flow.provider] || 0
+        };
+      }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+
+      if (focusProvider) {
+        var only = providers.filter(function (p) { return p.provider === focusProvider; });
+        if (only.length) providers = only;
+      }
+
+      render(providers);
+
+      // One automatic start per page load: load() runs again after a finished
+      // login, and re-clicking then would begin a second window.
+      if (autoStart && !autoStarted && providers.length === 1) {
+        autoStarted = true;
+        var target = listEl.querySelector(".row button.btn");
+        if (target && !target.disabled) target.click();
+      }
+    }).catch(function (err) {
+      listEl.innerHTML = "";
+      var card = el("div", "card");
+      var status = el("div", "status error show");
+      if (err.status === 401 || err.status === 403) {
+        status.innerHTML = 'Not signed in to the dashboard. <a href="/">Open the dashboard</a> and sign in first.';
+      } else {
+        status.textContent = err.message;
+      }
+      card.appendChild(status);
+      listEl.appendChild(card);
+    });
+  }
+
+  load();
+})();
+</script>
+</body>
+</html>

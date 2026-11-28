@@ -7,6 +7,8 @@ package routerapi
 import (
 	"strings"
 	"testing"
+
+	"lamrouter/internal/proxy/executor"
 )
 
 func catalogCardByID(t *testing.T, id string) ProviderDefinition {
@@ -98,19 +100,76 @@ func TestEveryCookieProviderHasACard(t *testing.T) {
 	}
 }
 
-// TestGeminiAdvertisesOnlyItsDefaultMode guards the fail-closed decision: the
-// transport rejects every id except the mode the app already opens to, so
-// advertising another one would offer a model that always errors.
-func TestGeminiAdvertisesOnlyItsDefaultMode(t *testing.T) {
+// TestGeminiAdvertisesPickerModes guards that the card lists exactly the modes
+// the transport serves: one id per entry of the live gemini.google.com picker,
+// plus the image id. A hand-written list is what let the card advertise
+// per-version names ("gemini-3.1-pro", "gemini-3.7-flash") that the site does
+// not render.
+func TestGeminiAdvertisesPickerModes(t *testing.T) {
 	card := catalogCardByID(t, "gemini-web")
-	var chatIDs []string
+	var chatIDs, imageIDs []string
 	for _, m := range card.Models {
 		id, _ := m["id"].(string)
-		if m["kind"] == nil {
-			chatIDs = append(chatIDs, strings.TrimPrefix(id, "gemini-web/"))
+		if m["kind"] == "image" {
+			imageIDs = append(imageIDs, strings.TrimPrefix(id, "gemini-web/"))
+			continue
+		}
+		chatIDs = append(chatIDs, strings.TrimPrefix(id, "gemini-web/"))
+	}
+
+	wantChat := map[string]bool{"auto": true, "gemini-4-hydrogen": true, "gemini-4-neon": true, "gemini-4-carbon": true}
+	if len(chatIDs) != len(wantChat) {
+		t.Fatalf("gemini-web advertises %v, want %d picker modes", chatIDs, len(wantChat))
+	}
+	for _, id := range chatIDs {
+		if !wantChat[id] {
+			t.Errorf("gemini-web advertises %q, which is not a mode of the live picker", id)
 		}
 	}
-	if len(chatIDs) != 1 || chatIDs[0] != "gemini-3.1-pro" {
-		t.Errorf("gemini-web advertises %v, want only gemini-3.1-pro", chatIDs)
+	if len(imageIDs) != 1 || imageIDs[0] != "gemini-image" {
+		t.Errorf("gemini-web image ids = %v, want [gemini-image]", imageIDs)
 	}
+}
+
+// TestWebCookieCardsServeOnlyImplementedIDs is the drift guard for every cookie
+// card: an advertised id must be an id its executor accepts. It caught two dead
+// grok-web media ids that had no implementation behind them.
+func TestWebCookieCardsServeOnlyImplementedIDs(t *testing.T) {
+	served := map[string]map[string]bool{
+		"deepseek-web":   idSet(executor.DeepSeekWebModelIDs()),
+		"perplexity-web": idSet(executor.PerplexityModelIDs()),
+		"grok-web":       idSet(executor.GrokWebModelIDs()),
+		"gemini-web":     idSet(executor.GeminiWebModelIDs()),
+		"muse-web":       idSet(executor.MuseModelIDs()),
+		"uc-web":         idSet(append(executor.UCImageModelIDs(), executor.UCVideoModelIDs()...)),
+	}
+
+	for _, card := range KnownCatalogSeeds {
+		if card.Category != "web_cookie" {
+			continue
+		}
+		allowed, ok := served[card.ID]
+		if !ok {
+			t.Errorf("%s: no executor id list registered in this test", card.ID)
+			continue
+		}
+		if len(card.Models) == 0 {
+			t.Errorf("%s: card advertises no models", card.ID)
+		}
+		for _, m := range card.Models {
+			id, _ := m["id"].(string)
+			short := strings.TrimPrefix(id, card.ID+"/")
+			if !allowed[short] {
+				t.Errorf("%s: card advertises %q, which its executor does not serve", card.ID, short)
+			}
+		}
+	}
+}
+
+func idSet(ids []string) map[string]bool {
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out
 }

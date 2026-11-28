@@ -4,6 +4,8 @@ package routerapi
 // so buildCatalog and /v1/models surface them beside the built-in seeds; the ids
 // match internal/providers/ported.go exactly.
 
+import "lamrouter/internal/proxy/executor"
+
 var portedCatalogSeeds = []ProviderDefinition{
 	{
 		ID:                "agnes",
@@ -483,22 +485,7 @@ var portedCatalogSeeds = []ProviderDefinition{
 		WebURL:            strPtr("https://chat.deepseek.com"),
 		SupportsCustomURL: false,
 		Status:            map[string]any{"state": "no_connections", "connectedCount": 0},
-		Models: []map[string]any{
-			{"id": "deepseek-web/deepseek-v4-pro", "object": "model"},
-			{"id": "deepseek-web/deepseek-v4-pro-think", "object": "model"},
-			{"id": "deepseek-web/deepseek-v4-pro-search", "object": "model"},
-			{"id": "deepseek-web/deepseek-v4-pro-think-search", "object": "model"},
-			{"id": "deepseek-web/deepseek-v4-flash", "object": "model"},
-			{"id": "deepseek-web/deepseek-v4-flash-think", "object": "model"},
-			{"id": "deepseek-web/deepseek-v4-flash-search", "object": "model"},
-			{"id": "deepseek-web/deepseek-v4-flash-think-search", "object": "model"},
-			{"id": "deepseek-web/deepseek-chat", "object": "model"},
-			{"id": "deepseek-web/deepseek-reasoner", "object": "model"},
-			{"id": "deepseek-web/DeepSeek-R1", "object": "model"},
-			{"id": "deepseek-web/DeepSeek-R1-Search", "object": "model"},
-			{"id": "deepseek-web/DeepSeek-V3.2", "object": "model"},
-			{"id": "deepseek-web/DeepSeek-Search", "object": "model"},
-		},
+		Models:            chatModels("deepseek-web", executor.DeepSeekWebModelIDs()),
 	},
 }
 

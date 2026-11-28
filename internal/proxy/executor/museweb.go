@@ -33,7 +33,6 @@ import (
 
 const (
 	museHostDefault = "https://muse.ai"
-	museUserAgent   = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 
 	// hatch_sess is the only long-lived cookie; the rest rotate.
 	museSessionCookie = "hatch_sess"
@@ -124,7 +123,7 @@ func museRenewSession(ctx context.Context, client *http.Client, raw string) (str
 	if err != nil {
 		return "", nil, err
 	}
-	req.Header.Set("User-Agent", museUserAgent)
+	req.Header.Set("User-Agent", webdriver.RealUserAgent())
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Origin", museBase())
 	req.Header.Set("Referer", museThreadURL())
@@ -183,7 +182,7 @@ func museRenewSession(ctx context.Context, client *http.Client, raw string) (str
 		})
 		wakeReq, werr := http.NewRequestWithContext(ctx, http.MethodPost, museWakeURL(), strings.NewReader(string(wakeBody)))
 		if werr == nil {
-			wakeReq.Header.Set("User-Agent", museUserAgent)
+			wakeReq.Header.Set("User-Agent", webdriver.RealUserAgent())
 			wakeReq.Header.Set("Content-Type", "application/json")
 			wakeReq.Header.Set("Origin", museBase())
 			wakeReq.Header.Set("Referer", museThreadURL())
@@ -446,7 +445,7 @@ func museOpenThread(ctx context.Context, client *http.Client, credential string)
 		return nil, err
 	}
 
-	sess, err := webdriver.Launch(ctx, webdriver.Options{UserAgent: museUserAgent})
+	sess, err := webdriver.Launch(ctx, webdriver.Options{})
 	if err != nil {
 		return nil, err
 	}
@@ -977,7 +976,7 @@ func museResolveImage(ctx context.Context, client *http.Client, ref string) (str
 	if err != nil {
 		return "", "", err
 	}
-	req.Header.Set("User-Agent", museUserAgent)
+	req.Header.Set("User-Agent", webdriver.RealUserAgent())
 	req.Header.Set("Accept", "image/*")
 	resp, err := client.Do(req)
 	if err != nil {

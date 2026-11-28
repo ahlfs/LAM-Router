@@ -805,6 +805,28 @@ type dsWebRequest struct {
 	ReasoningEffort string `json:"reasoning_effort"`
 }
 
+// DeepSeekWebModelIDs returns the ids this transport serves. The web endpoint
+// takes one model class plus a thinking flag and a search flag, so each id names
+// a combination of those three rather than a separate upstream model.
+func DeepSeekWebModelIDs() []string {
+	return []string{
+		"deepseek-v4-pro",
+		"deepseek-v4-pro-think",
+		"deepseek-v4-pro-search",
+		"deepseek-v4-pro-think-search",
+		"deepseek-v4-flash",
+		"deepseek-v4-flash-think",
+		"deepseek-v4-flash-search",
+		"deepseek-v4-flash-think-search",
+		"deepseek-chat",
+		"deepseek-reasoner",
+		"DeepSeek-R1",
+		"DeepSeek-R1-Search",
+		"DeepSeek-V3.2",
+		"DeepSeek-Search",
+	}
+}
+
 func dsModelOptions(model string, r *dsWebRequest) (modelType string, thinking, search bool) {
 	m := strings.ToLower(model)
 	modelType = "default"

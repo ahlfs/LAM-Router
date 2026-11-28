@@ -26,6 +26,7 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -40,16 +41,62 @@ import (
 
 const (
 	geminiWebURLDefault = "https://gemini.google.com/app"
-	// The mode /app already opens to, and the only one this transport serves.
-	geminiWebDefaultModel = "gemini-3.1-pro"
+	// geminiWebAutoModel is the mode /app opens to; it needs no UI switch.
+	geminiWebAutoModel = "auto"
+	// geminiWebImageModel is served by GenerateGeminiWebImage, not by chat.
+	geminiWebImageModel = "gemini-image"
+
+	// The mode picker on the live page. The option ids are build-hashed
+	// (only some carry a suffix), so the options are matched by their own
+	// label text and never by a fixed data-test-id.
+	geminiWebModeButtonSel = `[data-test-id="bard-mode-menu-button"]`
+	geminiWebModeOptionSel = `[data-test-id^="bard-mode-option"]`
 
 	geminiWebCookieDomain = ".google.com"
-	geminiWebUserAgent    = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 
 	// The composer is the readiness probe: a page without it cannot answer.
 	geminiWebComposerSelector  = ".ql-editor, [contenteditable='true']"
 	geminiWebAssistantSelector = "model-response, message-content"
 )
+
+// geminiWebMode is one entry of the model picker, with the label text that has
+// to appear on the option and then be confirmed as the active mode. The list
+// mirrors what gemini.google.com/app actually renders: a single Auto entry plus
+// the Gemini 4 families, not per-version model names.
+type geminiWebMode struct {
+	ID     string
+	Marker string // lowercase text the option carries, e.g. "hydrogen"
+	Label  string // name shown in the catalog
+}
+
+var geminiWebModes = []geminiWebMode{
+	{ID: geminiWebAutoModel, Marker: "auto", Label: "Auto (adapts to the request)"},
+	{ID: "gemini-4-hydrogen", Marker: "hydrogen", Label: "Gemini 4 Hydrogen (everyday help)"},
+	{ID: "gemini-4-neon", Marker: "neon", Label: "Gemini 4 Neon (deeper analysis)"},
+	{ID: "gemini-4-carbon", Marker: "carbon", Label: "Gemini 4 Carbon (code & complex work)"},
+}
+
+// geminiWebLegacyAlias maps ids an earlier build advertised onto the mode that
+// now covers them: "gemini-3.1-pro" was served by leaving the picker alone, which
+// is exactly Auto.
+var geminiWebLegacyAlias = map[string]string{
+	"gemini-3.1-pro": geminiWebAutoModel,
+}
+
+// geminiWebResolveMode turns a requested id into the mode to select. The second
+// return value is false for an id this transport does not serve.
+func geminiWebResolveMode(id string) (geminiWebMode, bool) {
+	name := strings.ToLower(strings.TrimSpace(id))
+	if alias, ok := geminiWebLegacyAlias[name]; ok {
+		name = alias
+	}
+	for _, m := range geminiWebModes {
+		if m.ID == name {
+			return m, true
+		}
+	}
+	return geminiWebMode{}, false
+}
 
 func geminiWebURL() string {
 	if v := strings.TrimSpace(os.Getenv("LAMROUTER_GEMINI_WEB_URL")); v != "" {
@@ -64,6 +111,12 @@ var (
 	geminiAppErrorText = regexp.MustCompile(`(?i)something went wrong|try again later|unusual traffic|verify you are human`)
 	geminiQuotaText    = regexp.MustCompile(`(?i)used all of your requests|quota will reset|quota exceeded|reached your limit`)
 	geminiSignInText   = regexp.MustCompile(`(?i)sign in|log in|create an account|use another account|chat with gemini`)
+	// Google's account gates. They look like a page that merely needs a click,
+	// but nothing the router can do clears them, so they get their own message
+	// instead of the generic "sign in again".
+	geminiVerifyText   = regexp.MustCompile(`(?i)verify your account|verify it.s you|confirm it.s you|we need to verify`)
+	geminiRefusedText  = regexp.MustCompile(`(?i)couldn.t sign you in|this browser or app may not be secure|account has been disabled`)
+	geminiIneligibleTx = regexp.MustCompile(`(?i)not available for your account|gemini apps activity|not available in your country`)
 )
 
 // ---- credential ----
@@ -250,12 +303,21 @@ func geminiAppBlocker(sess *webdriver.Session, ctx context.Context) string {
 	switch {
 	case geminiQuotaText.MatchString(text):
 		return "gemini-web: this account has used all of its Gemini requests — wait for the quota reset, or add another account"
+	case geminiVerifyText.MatchString(text):
+		return "gemini-web: Google asks this account to verify itself before Gemini opens. Finish the verification at accounts.google.com, then log in again"
+	case geminiRefusedText.MatchString(text):
+		return "gemini-web: Google refused the sign-in for this account (\"couldn't sign you in\" / unsupported browser). Check the account at accounts.google.com, then try again"
+	case geminiIneligibleTx.MatchString(text):
+		return "gemini-web: Gemini is not enabled for this account. Turn on Gemini Apps Activity for it, then log in again"
 	case geminiAppErrorText.MatchString(text):
 		return "gemini-web: Gemini refused to open a chat (\"Something went wrong\"). Sign in again, or check that Gemini Apps Activity is enabled for the account"
 	}
 	loc, _ := sess.Location()
 	if geminiSignInText.MatchString(text) || !strings.Contains(loc, "/app") {
-		return "gemini-web: the page did not open a chat session — sign in again through browser login (the account may also need Gemini Apps Activity enabled)"
+		if strings.Contains(loc, "accounts.google.com") {
+			return "gemini-web: Google rejected the harvested session and sent the browser back to sign-in. Sign in again inside the Chromium window that the login button opens — a session from your daily browser (Brave, Chrome, Firefox) cannot be read by the router"
+		}
+		return "gemini-web: the page did not open a chat session (landed on " + loc + ") — sign in again through browser login (the account may also need Gemini Apps Activity enabled)"
 	}
 	return ""
 }
@@ -277,6 +339,11 @@ func geminiSignedIn(sess *webdriver.Session, ctx context.Context) bool {
 	return !banner
 }
 
+// errGeminiSignedOut marks the one failure a cookie seed can repair: the profile
+// has no live session, but the stored jar might still carry one. Every other
+// failure (navigation, blocker page) is reported as-is.
+var errGeminiSignedOut = errors.New("gemini-web: Google served the signed-out Gemini page")
+
 // geminiOpenComposer navigates to the app and returns once the composer is
 // usable and belongs to a signed-in account, or with the reason it is not.
 func geminiOpenComposer(sess *webdriver.Session, ctx context.Context) error {
@@ -290,7 +357,12 @@ func geminiOpenComposer(sess *webdriver.Session, ctx context.Context) error {
 		}
 		if n, err := sess.SelectorCount(ctx, geminiWebComposerSelector); err == nil && n > 0 {
 			if !geminiSignedIn(sess, ctx) {
-				return fmt.Errorf("gemini-web: the cookies are not signed in — Google opened an anonymous Gemini session. Sign in again through browser login")
+				// Two different problems share this page: a profile that
+				// never held a session, and a session the site ended. Name
+				// both, and name the window that can fix it, instead of
+				// sending the operator to a security page that may be
+				// irrelevant.
+				return fmt.Errorf("%w — no account is signed in on this browser. Sign in inside the router's own Chromium window (browser login), not in your daily browser: the session lives in that window, and a cookie copied from elsewhere is not accepted. If the login window did report success and this appears minutes later, the site ended the session on its side, usually behind a security check at accounts.google.com", errGeminiSignedOut)
 			}
 			return nil
 		}
@@ -303,9 +375,45 @@ func geminiOpenComposer(sess *webdriver.Session, ctx context.Context) error {
 	return fmt.Errorf("gemini-web: the composer did not appear within 20s (final URL: %s)", loc)
 }
 
+// seedGeminiCookies is a seam: the regression test swaps it to prove that a
+// profile with a live session is never overwritten by the stored jar.
+var seedGeminiCookies = func(sess *webdriver.Session, cookies []webdriver.Cookie) error {
+	return sess.SeedCookies(cookies)
+}
+
+// geminiOpenWithCookie opens the app on the persistent profile first. The
+// profile is the browser that signed in, so it still holds the device-bound
+// cookies (OSID, __Host-GAPS) Google checks; seeding the stored header on top of
+// it overwrites those with a jar from another domain scope and the session dies.
+// The stored jar is therefore a fallback for a profile that has no session at
+// all — a fresh machine, or a manually pasted cookie.
+func geminiOpenWithCookie(sess *webdriver.Session, ctx context.Context, cookie string) error {
+	err := geminiOpenComposer(sess, ctx)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, errGeminiSignedOut) || strings.TrimSpace(cookie) == "" {
+		return err
+	}
+	cookies := webdriver.ParseCookieHeader(cookie, geminiWebCookieDomain)
+	for i := range cookies {
+		// Only the session cookies matter, and they must be httpOnly+secure.
+		cookies[i].Secure = true
+		cookies[i].HTTPOnly = true
+	}
+	if serr := seedGeminiCookies(sess, cookies); serr != nil {
+		return serr
+	}
+	return geminiOpenComposer(sess, ctx)
+}
+
 // geminiSendPrompt types the prompt and submits it.
 func geminiSendPrompt(sess *webdriver.Session, ctx context.Context, prompt string) error {
-	if err := sess.Click(ctx, geminiWebComposerSelector, 10*time.Second); err != nil {
+	// Focus directly instead of clicking. The composer is a contenteditable with
+	// no intrinsic size until it holds text, so a synthesized click has no box to
+	// land on and the caret stays on the body; the prompt would then be typed
+	// into nothing.
+	if err := sess.FocusElement(ctx, geminiWebComposerSelector, 10*time.Second); err != nil {
 		return fmt.Errorf("gemini-web: could not focus the composer: %w", err)
 	}
 	// One atomic insertion: a per-key sequence would submit the composer at the
@@ -476,12 +584,13 @@ func ForwardGeminiWeb(w http.ResponseWriter, req *Request) error {
 		model = strings.TrimSpace(req.ModelName)
 	}
 	if model == "" {
-		model = geminiWebDefaultModel
+		model = geminiWebAutoModel
 	}
-	if model != geminiWebDefaultModel {
+	mode, ok := geminiWebResolveMode(model)
+	if !ok {
 		return geminiBadRequest(fmt.Sprintf(
-			"gemini-web: \"%s\" needs a Gemini UI mode switch that cannot be verified. Only \"%s\" is served, which is the mode the app already opens to",
-			model, geminiWebDefaultModel))
+			"gemini-web: \"%s\" is not one of the modes this transport serves (%s). The list mirrors the model picker at gemini.google.com/app",
+			model, strings.Join(GeminiWebModelIDs(), ", ")))
 	}
 
 	prompt := geminiBuildPrompt(body.Messages)
@@ -489,24 +598,18 @@ func ForwardGeminiWeb(w http.ResponseWriter, req *Request) error {
 		return geminiBadRequest("gemini-web: no user message to send")
 	}
 
-	sess, err := webdriver.Launch(ctx, webdriver.Options{UserAgent: geminiWebUserAgent})
+	sess, release, err := webdriver.AcquireShared(ctx, geminiLaunchOpts(), 0)
 	if err != nil {
 		enc, _ := json.Marshal(map[string]any{"error": map[string]any{"message": err.Error(), "type": "configuration_error"}})
 		return &proxy.UpstreamError{StatusCode: http.StatusServiceUnavailable, Body: enc}
 	}
-	defer sess.Close()
+	defer release()
 
-	cookies := webdriver.ParseCookieHeader(cookie, geminiWebCookieDomain)
-	for i := range cookies {
-		// Only the session cookies matter, and they must be httpOnly+secure.
-		cookies[i].Secure = true
-		cookies[i].HTTPOnly = true
-	}
-	if err := sess.SeedCookies(cookies); err != nil {
+	if err := geminiOpenWithCookie(sess, ctx, cookie); err != nil {
 		return geminiUpstreamFailure(err)
 	}
-	if err := geminiOpenComposer(sess, ctx); err != nil {
-		return geminiUpstreamFailure(err)
+	if err := geminiSelectMode(sess, ctx, mode); err != nil {
+		return geminiBadRequest(err.Error())
 	}
 	base := geminiReadReplyState(sess, ctx)
 	if err := geminiSendPrompt(sess, ctx, prompt); err != nil {
@@ -586,7 +689,7 @@ func geminiUpstreamFailure(err error) error {
 	switch {
 	case strings.Contains(low, "browser: launch"):
 		status = http.StatusServiceUnavailable
-	case strings.Contains(low, "anonymous gemini session"),
+	case strings.Contains(low, "signed-out gemini page"),
 		strings.Contains(low, "not signed in"),
 		strings.Contains(low, "did not open a chat session"),
 		strings.Contains(low, "composer did not appear"),
@@ -609,9 +712,118 @@ func geminiBlocked(reason string) string {
 	return "gemini-web: Google refused this account — " + reason
 }
 
-// GeminiWebModelIDs returns the ids this transport serves.
+// GeminiWebModelIDs returns the ids this transport serves: one id per entry of
+// the live model picker, plus the image id.
 func GeminiWebModelIDs() []string {
-	return []string{geminiWebDefaultModel, "gemini-image"}
+	ids := make([]string, 0, len(geminiWebModes)+1)
+	for _, m := range geminiWebModes {
+		ids = append(ids, m.ID)
+	}
+	return append(ids, geminiWebImageModel)
+}
+
+// geminiSelectableModes lists the ids every account can switch to, for an error
+// that has to name a working alternative.
+func geminiSelectableModes() string {
+	ids := make([]string, 0, len(geminiWebModes))
+	for _, m := range geminiWebModes {
+		ids = append(ids, m.ID)
+	}
+	return strings.Join(ids, ", ")
+}
+
+// geminiOptionLabels lists the picker entries the page currently renders, two
+// lines of each, so a missing mode reports what the account actually offers
+// instead of a guess about why.
+func geminiOptionLabels(ctx context.Context, sess *webdriver.Session) string {
+	expr := `(() => [...document.querySelectorAll('[data-test-id^="bard-mode-option"]')]
+  .map(o => (o.innerText || '').split('\n').map(s => s.trim()).filter(Boolean).slice(0, 2).join(' / '))
+  .filter(Boolean))()`
+	var labels []string
+	if err := sess.EvalInto(ctx, expr, &labels); err != nil || len(labels) == 0 {
+		return "none rendered"
+	}
+	return strings.Join(labels, " | ")
+}
+
+// geminiSelectMode switches the page to m and then reads the picker back. A
+// click that landed is not proof: only an option that reports itself checked, or
+// a picker button that shows the mode, counts as confirmed. Anything else fails
+// with the reason, so a reply is never labeled with a mode that did not run.
+func geminiSelectMode(sess *webdriver.Session, ctx context.Context, m geminiWebMode) error {
+	if m.ID == geminiWebAutoModel {
+		return nil
+	}
+
+	if err := sess.Click(ctx, geminiWebModeButtonSel, 10*time.Second); err != nil {
+		return fmt.Errorf("gemini-web: could not open the model picker: %w", err)
+	}
+	if err := sess.WaitSelector(ctx, geminiWebModeOptionSel, 10*time.Second); err != nil {
+		return fmt.Errorf("gemini-web: the model picker showed no options: %w", err)
+	}
+
+	clickExpr := fmt.Sprintf(`(() => {
+  const want = %q;
+  const opts = [...document.querySelectorAll('[data-test-id^="bard-mode-option"]')];
+  const hit = opts.find(o => (o.innerText || '').toLowerCase().includes(want));
+  if (!hit) return false;
+  hit.click();
+  return true;
+})()`, m.Marker)
+	var clicked bool
+	if err := sess.EvalInto(ctx, clickExpr, &clicked); err != nil {
+		return fmt.Errorf("gemini-web: could not read the model picker: %w", err)
+	}
+	if !clicked {
+		return fmt.Errorf("gemini-web: the model picker has no %q option. The picker currently offers: %s. Google renders a different list per account and plan, so this mode is not available on the signed-in account",
+			m.ID, geminiOptionLabels(ctx, sess))
+	}
+
+	// Read-back loop. The option keeps its data-test-id after the menu closes,
+	// so the checked state is the primary signal and the button label is the
+	// fallback for a build that re-renders the list.
+	readExpr := fmt.Sprintf(`(() => {
+  const want = %q;
+  const opts = [...document.querySelectorAll('[data-test-id^="bard-mode-option"]')];
+  const hit = opts.find(o => (o.innerText || '').toLowerCase().includes(want));
+  if (hit && hit.getAttribute('aria-checked') === 'true') return true;
+  if (hit && (hit.className || '').toString().includes('selected')) return true;
+  const btn = document.querySelector('[data-test-id="bard-mode-menu-button"]');
+  if (!btn) return false;
+  return (btn.innerText || '').toLowerCase().includes(want);
+})()`, m.Marker)
+
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		var confirmed bool
+		if err := sess.EvalInto(ctx, readExpr, &confirmed); err == nil && confirmed {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("gemini-web: %q is listed in the picker but Google refused to select it — the mode is plan-gated for the signed-in account, not a broken session. Use a mode this plan serves: %s", m.ID, geminiSelectableModes())
+		}
+		sess.Sleep(ctx, 400*time.Millisecond)
+	}
+}
+
+// geminiLaunchOpts binds the browser to the profile the harvester signed in
+// with. Google ties a session to the profile that created it: a jar copied into
+// a throwaway profile is refused, while the same jar keeps working where it was
+// issued.
+//
+// Visible is set on purpose. The harvest window is visible, so a headless chat
+// window is a different browser: it sends "HeadlessChrome" and no client-hint
+// brands, which Google answers by dropping the session. Gemini therefore opens
+// the same kind of window that signed in.
+func geminiLaunchOpts() webdriver.Options {
+	dir, err := webdriver.PersistentProfileDir()
+	if err != nil {
+		return webdriver.Options{Visible: true, Persist: true}
+	}
+	// Persist: the signed-in Chromium is the session. Google refuses the same
+	// jar replayed from another process, so requests attach to the window that
+	// logged in instead of starting their own.
+	return webdriver.Options{ProfileDir: dir, Visible: true, Persist: true}
 }
 
 // ProbeGeminiWeb checks that the cookie opens a chat session without spending a
@@ -621,16 +833,16 @@ func ProbeGeminiWeb(ctx context.Context, cookie string) error {
 	if !geminiWebHasSession(header) {
 		return fmt.Errorf("gemini-web: the cookie does not carry __Secure-1PSID")
 	}
-	sess, err := webdriver.Launch(ctx, webdriver.Options{UserAgent: geminiWebUserAgent})
+	sess, release, err := webdriver.AcquireShared(ctx, geminiLaunchOpts(), 0)
 	if err != nil {
 		return err
 	}
-	defer sess.Close()
+	defer release()
 
-	if err := sess.SeedCookies(webdriver.ParseCookieHeader(header, geminiWebCookieDomain)); err != nil {
+	if err := geminiOpenWithCookie(sess, ctx, header); err != nil {
 		return err
 	}
-	return geminiOpenComposer(sess, ctx)
+	return nil
 }
 
 // ---- image generation ----
@@ -673,16 +885,13 @@ func GenerateGeminiWebImage(ctx context.Context, cookie, prompt, size string) (*
 		return nil, fmt.Errorf("gemini-web: prompt is required for image generation")
 	}
 
-	sess, err := webdriver.Launch(ctx, webdriver.Options{UserAgent: geminiWebUserAgent})
+	sess, release, err := webdriver.AcquireShared(ctx, geminiLaunchOpts(), 0)
 	if err != nil {
 		return nil, err
 	}
-	defer sess.Close()
+	defer release()
 
-	if err := sess.SeedCookies(webdriver.ParseCookieHeader(header, geminiWebCookieDomain)); err != nil {
-		return nil, err
-	}
-	if err := geminiOpenComposer(sess, ctx); err != nil {
+	if err := geminiOpenWithCookie(sess, ctx, header); err != nil {
 		return nil, err
 	}
 	if err := geminiSendPrompt(sess, ctx, geminiImagePrompt(prompt, size)); err != nil {

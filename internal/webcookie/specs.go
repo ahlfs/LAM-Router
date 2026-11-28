@@ -6,7 +6,10 @@ package webcookie
 // harvested session for a provider with no executor would leave a connection
 // that can never be used.
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // PerplexityLogin is the perplexity.ai web session. The executor sends the bare
 // token as a __Secure-next-auth.session-token cookie, so the value is handed
@@ -97,7 +100,70 @@ var GeminiWebLogin = LoginSpec{
 		"__Secure-1PAPISID", "__Secure-3PAPISID",
 		"SID", "HSID", "SSID", "APISID", "SAPISID",
 	},
-	Instructions: "Sign in to gemini.google.com in the browser window that just opened. The window closes by itself once the router reads your session cookies.",
+	// Google writes __Secure-1PSID as soon as the password is accepted, before
+	// it decides whether the account may use Gemini. Without this gate the
+	// harvester returns a session that Gemini then refuses, and the operator
+	// only sees a verification error several steps later.
+	SignedInJS: `(() => {
+  try {
+    if (document.querySelector('a[href*="ServiceLogin"]')) return false;
+    const text = document.body && document.body.innerText || '';
+    if (text.includes('Sign in to save activity')) return false;
+    return document.querySelectorAll(".ql-editor, [contenteditable='true']").length > 0;
+  } catch (e) {
+    return false;
+  }
+})()`,
+	AfterLoginURL: "https://www.google.com/",
+	// A profile that still holds Google cookies from an earlier attempt makes
+	// the new sign-in look like a replay: Google issues __Secure-1PSIDTS and
+	// deletes it a second later. Starting empty removes that whole class of
+	// failure, and the previous profile is kept beside it for comparison.
+	ResetProfile: true,
+	// The account used here has been dropped by Google seconds after signing
+	// in. Checking the page again after a pause turns that silent loss into an
+	// immediate, accurate message instead of a credential that fails later.
+	SettleDelay: 12 * time.Second,
+	// Requests type into this same window, so it must stay open. Google binds
+	// the session to the browser process that created it: closing the window
+	// and replaying the cookie into a fresh Chromium is what makes Google serve
+	// the anonymous page seconds after a successful sign-in.
+	KeepBrowser: true,
+	LoginIssues: []PageIssue{
+		{
+			Contains: "Verify your account",
+			Message:  "Google asks this account to verify itself before Gemini opens. Finish the verification at accounts.google.com, then run the browser login again.",
+		},
+		{
+			Contains: "take a selfie",
+			Message:  "Google is holding this account behind a selfie check. Finish that check in the Google app or at accounts.google.com. The window cannot complete it, so the browser login cannot finish until Google releases the account.",
+		},
+		{
+			Contains: "ambil selfie",
+			Message:  "Google menahan akun ini di pemeriksaan selfie. Selesaikan di aplikasi Google atau di accounts.google.com. Jendela ini tidak bisa menyelesaikannya, jadi browser login tidak akan selesai sampai Google melepas akun.",
+		},
+		{
+			Contains: "verifikasi akun anda",
+			Message:  "Google meminta verifikasi akun ini. Selesaikan di accounts.google.com, lalu jalankan browser login lagi.",
+		},
+		{
+			Contains: "verify it's you",
+			Message:  "Google asked for a second factor that did not complete inside the login window. Sign in again and finish the prompt in the window.",
+		},
+		{
+			Contains: "Couldn’t sign you in",
+			Message:  "Google refused the sign-in. Check the account at accounts.google.com, then try again.",
+		},
+		{
+			Contains: "This browser or app may not be secure",
+			Message:  "Google blocked this browser for the account. Sign in with an app password or a different account.",
+		},
+		{
+			Contains: "not available for your account",
+			Message:  "Gemini is not enabled for this account. Turn on Gemini Apps Activity for the account, then try again.",
+		},
+	},
+	Instructions: "Sign in to Google inside the Chromium window that just opened — not in your daily browser. The router can only read cookies from its own window. The window closes by itself once the session cookie appears.",
 }
 
 // MuseWebLogin is the muse.ai Hatch session. hatch_sess is the only durable

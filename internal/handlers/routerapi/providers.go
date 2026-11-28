@@ -1424,8 +1424,38 @@ func (h *RouterAPIHandler) HandleProviderVerify(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	// 1. If provider is Antigravity / OAuth / Local free provider, pass without live probe
 	providerID := strings.ToLower(body.Provider)
+
+	// Browser-cookie providers authenticate with a session cookie, not a bearer
+	// token, and they publish no /models endpoint. The generic probe below
+	// therefore fails for every one of them, even with a live session, so each
+	// provider runs its own cheap session check instead.
+	if spec, isCookie := webLoginProviders[providerID]; isCookie {
+		if apiKey == "" {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "Session cookie is required for verification")
+			return
+		}
+		if spec.Verify != nil {
+			probeCtx, cancelProbe := context.WithTimeout(r.Context(), 60*time.Second)
+			defer cancelProbe()
+			if err := spec.Verify(probeCtx, apiKey); err != nil {
+				handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
+					"success": false,
+					"valid":   false,
+					"message": fmt.Sprintf("The upstream rejected this session: %v", err),
+				})
+				return
+			}
+		}
+		handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
+			"success": true,
+			"valid":   true,
+			"message": "Session verified against the live upstream.",
+		})
+		return
+	}
+
+	// 1. If provider is Antigravity / OAuth / Local free provider, pass without live probe
 	if providerID == "antigravity" || providerID == "opencode_zen" || providerID == "mimo-free" {
 		handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
 			"success": true,
