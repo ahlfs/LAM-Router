@@ -901,8 +901,11 @@ type GeminiWebMediaResult struct {
 // rendered result back out of the page.
 func GenerateGeminiWebImage(ctx context.Context, cookie, prompt, size string) (*GeminiWebMediaResult, error) {
 	header := geminiWebCookie(cookie)
-	if !geminiWebHasSession(header) {
-		return nil, fmt.Errorf("gemini-web: missing __Secure-1PSID — sign in through browser login")
+	// The persistent profile is the credential, exactly as in the chat path, so
+	// an empty stored credential must still be able to draw. Only a credential
+	// that exists but cannot sign in is refused.
+	if header != "" && !geminiWebHasSession(header) {
+		return nil, fmt.Errorf("gemini-web: the stored credential has no __Secure-1PSID, so it cannot sign anything in. Clear the key and use browser login.")
 	}
 	if strings.TrimSpace(prompt) == "" {
 		return nil, fmt.Errorf("gemini-web: prompt is required for image generation")

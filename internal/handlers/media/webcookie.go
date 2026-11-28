@@ -151,7 +151,7 @@ func (h *MediaHandler) tryWebCookieMedia(w http.ResponseWriter, r *http.Request,
 		return true
 	}
 	credential := chat.ExtractAPIKey(connData)
-	if credential == "" {
+	if credential == "" && !executor.ProfileIsCredential(info.Provider) {
 		handlerutil.WriteJSONError(w, http.StatusUnauthorized,
 			fmt.Sprintf("%s has no session credential on this connection — sign in through browser login", info.Provider))
 		return true
