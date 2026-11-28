@@ -20,12 +20,14 @@ package webdriver
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/remote"
 )
@@ -71,6 +73,44 @@ func browserAnswers(wsURL string) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
+// existingPageTarget returns the id of an already-open page that carries a real
+// site, so a re-attach can use it instead of opening one more tab.
+//
+// Only http(s) pages qualify: about:blank and chrome:// surfaces cannot be
+// navigated to a provider, and the DevTools front end must never be reused as a
+// request page.
+func existingPageTarget(wsURL string) (string, bool) {
+	rest := strings.TrimPrefix(wsURL, "ws://")
+	host, _, ok := strings.Cut(rest, "/")
+	if !ok {
+		return "", false
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://" + host + "/json/list")
+	if err != nil {
+		return "", false
+	}
+	defer resp.Body.Close()
+
+	var targets []struct {
+		ID   string `json:"id"`
+		Type string `json:"type"`
+		URL  string `json:"url"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&targets); err != nil {
+		return "", false
+	}
+	for _, t := range targets {
+		if t.Type != "page" {
+			continue
+		}
+		if strings.HasPrefix(t.URL, "http://") || strings.HasPrefix(t.URL, "https://") {
+			return t.ID, true
+		}
+	}
+	return "", false
+}
+
 // PersistentBrowserRunning reports whether a browser is still serving on dir.
 //
 // A harvest asks this before clearing the profile: a browser that is still up
@@ -107,7 +147,15 @@ func attachPersistent(ctx context.Context, dir string, timeout time.Duration) (*
 	// request then tries to launch a second browser on a locked profile
 	// ("Opening in existing browser session").
 	allocCtx, cancelAlloc := remote.NewAllocator(context.WithoutCancel(ctx), wsURL)
-	browserCtx, cancelBrowser := chromedp.NewContext(allocCtx)
+
+	// Reuse a page that is already open. chromedp opens a fresh tab for every
+	// context, and a browser that lives for days would otherwise collect one tab
+	// per request until the process runs out of memory.
+	opts := []chromedp.ContextOption{}
+	if id, found := existingPageTarget(wsURL); found {
+		opts = append(opts, chromedp.WithTargetID(target.ID(id)))
+	}
+	browserCtx, cancelBrowser := chromedp.NewContext(allocCtx, opts...)
 
 	done := make(chan error, 1)
 	go func() {

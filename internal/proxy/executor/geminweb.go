@@ -260,9 +260,37 @@ var geminiReplyScript = fmt.Sprintf(`(() => {
   return {
     count: msgs.length,
     lastText: last,
+    userCount: document.querySelectorAll('user-query').length,
     generating: !!document.querySelector('[data-test-id="thinking-overlay-content"], button[aria-label*="Stop" i]'),
   };
 })()`, webdriverSelectorLiteral(geminiWebAssistantSelector))
+
+// geminiComposerReadScript reports the composer's current text, so a submit can
+// be confirmed instead of assumed.
+var geminiComposerReadScript = fmt.Sprintf(`(() => {
+  const el = document.querySelector(%s);
+  return el ? (el.innerText || '') : null;
+})()`, webdriverSelectorLiteral(geminiWebComposerSelector))
+
+// geminiComposerClearScript empties the composer.
+//
+// The editor keeps its text across a navigation that lost the Enter key: a
+// prompt typed into a page that was still booting stays in the box, and the
+// next request then appends to it. Two prompts in one bubble is what made a
+// request answer the previous prompt, so the box is emptied before every send.
+var geminiComposerClearScript = fmt.Sprintf(`(() => {
+  const el = document.querySelector(%s);
+  if (!el) return 'no-composer';
+  el.focus();
+  const sel = window.getSelection();
+  if (!sel) return 'no-selection';
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  sel.removeAllRanges();
+  sel.addRange(range);
+  const ok = document.execCommand('delete', false, null);
+  return ok ? 'cleared' : 'refused';
+})()`, webdriverSelectorLiteral(geminiWebComposerSelector))
 
 var geminiImageScript = fmt.Sprintf(`(() => {
   const msgs = [...document.querySelectorAll(%s)];
@@ -291,6 +319,7 @@ func webdriverSelectorLiteral(selector string) string {
 type geminiReplyState struct {
 	Count      int    `json:"count"`
 	LastText   string `json:"lastText"`
+	UserCount  int    `json:"userCount"`
 	Generating bool   `json:"generating"`
 }
 
@@ -344,19 +373,38 @@ func geminiSignedIn(sess *webdriver.Session, ctx context.Context) bool {
 // failure (navigation, blocker page) is reported as-is.
 var errGeminiSignedOut = errors.New("gemini-web: Google served the signed-out Gemini page")
 
+// geminiSignOutGrace is how long a page may still show the guest shell before
+// "signed out" is accepted as the answer.
+const geminiSignOutGrace = 6 * time.Second
+
 // geminiOpenComposer navigates to the app and returns once the composer is
 // usable and belongs to a signed-in account, or with the reason it is not.
 func geminiOpenComposer(sess *webdriver.Session, ctx context.Context) error {
 	if err := sess.Navigate(ctx, geminiWebURL(), 30*time.Second); err != nil {
 		return err
 	}
+	// A freshly navigated page paints the guest shell first: the sign-in link
+	// ships in the server HTML and is removed only after the stored session is
+	// restored. Deciding on the first sample turned that race into a false
+	// "signed out" one request after a turn that worked, so a page is given a
+	// settling window before the answer is taken as final.
+	var firstComposerAt time.Time
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if n, err := sess.SelectorCount(ctx, geminiWebComposerSelector); err == nil && n > 0 {
-			if !geminiSignedIn(sess, ctx) {
+			if geminiSignedIn(sess, ctx) {
+				return nil
+			}
+			if blocker := geminiAppBlocker(sess, ctx); blocker != "" {
+				return fmt.Errorf("%s", blocker)
+			}
+			if firstComposerAt.IsZero() {
+				firstComposerAt = time.Now()
+			}
+			if time.Since(firstComposerAt) >= geminiSignOutGrace {
 				// Two different problems share this page: a profile that
 				// never held a session, and a session the site ended. Name
 				// both, and name the window that can fix it, instead of
@@ -364,7 +412,8 @@ func geminiOpenComposer(sess *webdriver.Session, ctx context.Context) error {
 				// irrelevant.
 				return fmt.Errorf("%w — no account is signed in on this browser. Sign in inside the router's own Chromium window (browser login), not in your daily browser: the session lives in that window, and a cookie copied from elsewhere is not accepted. If the login window did report success and this appears minutes later, the site ended the session on its side, usually behind a security check at accounts.google.com", errGeminiSignedOut)
 			}
-			return nil
+			sess.Sleep(ctx, 400*time.Millisecond)
+			continue
 		}
 		if blocker := geminiAppBlocker(sess, ctx); blocker != "" {
 			return fmt.Errorf("%s", blocker)
@@ -407,7 +456,13 @@ func geminiOpenWithCookie(sess *webdriver.Session, ctx context.Context, cookie s
 	return geminiOpenComposer(sess, ctx)
 }
 
-// geminiSendPrompt types the prompt and submits it.
+// geminiSendPrompt types the prompt and submits it, then proves the submit
+// happened.
+//
+// Pressing Enter on a page that is still booting drops the key: the text stays
+// in the composer, no user turn is created, and the request would wait for a
+// reply that never comes. The leftover text then merges with the next prompt,
+// and the site answers the older instruction — a wrong answer, not an error.
 func geminiSendPrompt(sess *webdriver.Session, ctx context.Context, prompt string) error {
 	// Focus directly instead of clicking. The composer is a contenteditable with
 	// no intrinsic size until it holds text, so a synthesized click has no box to
@@ -415,6 +470,9 @@ func geminiSendPrompt(sess *webdriver.Session, ctx context.Context, prompt strin
 	// into nothing.
 	if err := sess.FocusElement(ctx, geminiWebComposerSelector, 10*time.Second); err != nil {
 		return fmt.Errorf("gemini-web: could not focus the composer: %w", err)
+	}
+	if err := geminiClearComposer(sess, ctx); err != nil {
+		return err
 	}
 	// One atomic insertion: a per-key sequence would submit the composer at the
 	// first newline inside the prompt.
@@ -425,7 +483,64 @@ func geminiSendPrompt(sess *webdriver.Session, ctx context.Context, prompt strin
 	if err := sess.PressEnter(); err != nil {
 		return fmt.Errorf("gemini-web: could not submit the prompt: %w", err)
 	}
+	return geminiConfirmSubmit(sess, ctx)
+}
+
+// geminiClearComposer empties the editor and verifies it is empty, so a stale
+// prompt can never ride along with the new one.
+func geminiClearComposer(sess *webdriver.Session, ctx context.Context) error {
+	if _, err := sess.EvalRaw(ctx, geminiComposerClearScript, 10*time.Second); err != nil {
+		return fmt.Errorf("gemini-web: could not clear the composer: %w", err)
+	}
+	sess.Sleep(ctx, 150*time.Millisecond)
+	current, err := geminiComposerText(sess, ctx)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(current) != "" {
+		return fmt.Errorf("gemini-web: the composer still holds text (%d characters) after clearing it — refuse to add the prompt on top of a stale one", len(current))
+	}
 	return nil
+}
+
+// geminiComposerText reads what the editor currently shows. A null element means
+// the page is mid-navigation, which reads as empty.
+func geminiComposerText(sess *webdriver.Session, ctx context.Context) (string, error) {
+	raw, err := sess.EvalRaw(ctx, geminiComposerReadScript, 10*time.Second)
+	if err != nil {
+		return "", nil
+	}
+	var text *string
+	if err := json.Unmarshal(raw, &text); err != nil || text == nil {
+		return "", nil
+	}
+	return *text, nil
+}
+
+// geminiConfirmSubmit waits for the editor to empty, which is what the page does
+// once the turn is accepted, and retries the Enter key once when it does not.
+func geminiConfirmSubmit(sess *webdriver.Session, ctx context.Context) error {
+	for attempt := 0; attempt < 2; attempt++ {
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			text, err := geminiComposerText(sess, ctx)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(text) == "" {
+				return nil
+			}
+			sess.Sleep(ctx, 300*time.Millisecond)
+		}
+		if err := sess.PressEnter(); err != nil {
+			return fmt.Errorf("gemini-web: could not submit the prompt: %w", err)
+		}
+	}
+	text, _ := geminiComposerText(sess, ctx)
+	return fmt.Errorf("gemini-web: the prompt did not submit — the composer still holds %d characters after two Enter presses. The page dropped the key; retrying the request is safe", len(text))
 }
 
 // geminiReadReplyState samples the assistant bubble.
@@ -445,8 +560,10 @@ func geminiWaitReply(sess *webdriver.Session, ctx context.Context, base geminiRe
 		pollInterval = 400 * time.Millisecond
 		stableDone   = 5
 		stableForce  = 20
-		firstToken   = 30 * time.Second
-		totalTimeout = 120 * time.Second
+		// A cold page after a router restart boots the composer before the model
+		// answers; 30s cut that first turn off even though the reply did arrive.
+		firstToken   = 60 * time.Second
+		totalTimeout = 150 * time.Second
 	)
 
 	started := time.Now()
@@ -470,6 +587,12 @@ func geminiWaitReply(sess *webdriver.Session, ctx context.Context, base geminiRe
 
 		st := geminiReadReplyState(sess, ctx)
 		text := st.LastText
+		// The reply has to belong to the turn this request created. A late
+		// answer to an earlier prompt also raises the bubble count, and reading
+		// it would return the previous answer as this one.
+		if st.UserCount <= base.UserCount {
+			continue
+		}
 		isNew := st.Count > base.Count || (text != "" && text != base.LastText)
 		if !isNew || text == "" {
 			continue
@@ -609,7 +732,9 @@ func ForwardGeminiWeb(w http.ResponseWriter, req *Request) error {
 		return geminiBadRequest("gemini-web: no user message to send")
 	}
 
-	sess, release, err := webdriver.AcquireShared(ctx, geminiLaunchOpts(), 0)
+	// -1 keeps the leased window alive: Gemini's session dies with the browser
+	// that signed in, so an idle retire would force a fresh login.
+	sess, release, err := webdriver.AcquireShared(ctx, geminiLaunchOpts(), -1)
 	if err != nil {
 		enc, _ := json.Marshal(map[string]any{"error": map[string]any{"message": err.Error(), "type": "configuration_error"}})
 		return &proxy.UpstreamError{StatusCode: http.StatusServiceUnavailable, Body: enc}
@@ -856,7 +981,9 @@ func ProbeGeminiWeb(ctx context.Context, cookie string) error {
 	if !geminiWebHasSession(header) {
 		return fmt.Errorf("gemini-web: the cookie does not carry __Secure-1PSID")
 	}
-	sess, release, err := webdriver.AcquireShared(ctx, geminiLaunchOpts(), 0)
+	// -1 keeps the leased window alive: Gemini's session dies with the browser
+	// that signed in, so an idle retire would force a fresh login.
+	sess, release, err := webdriver.AcquireShared(ctx, geminiLaunchOpts(), -1)
 	if err != nil {
 		return err
 	}
@@ -911,7 +1038,9 @@ func GenerateGeminiWebImage(ctx context.Context, cookie, prompt, size string) (*
 		return nil, fmt.Errorf("gemini-web: prompt is required for image generation")
 	}
 
-	sess, release, err := webdriver.AcquireShared(ctx, geminiLaunchOpts(), 0)
+	// -1 keeps the leased window alive: Gemini's session dies with the browser
+	// that signed in, so an idle retire would force a fresh login.
+	sess, release, err := webdriver.AcquireShared(ctx, geminiLaunchOpts(), -1)
 	if err != nil {
 		return nil, err
 	}

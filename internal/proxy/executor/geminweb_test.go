@@ -38,6 +38,12 @@ composer.addEventListener('keydown', async (e) => {
   e.preventDefault();
   const prompt = composer.textContent || '';
   composer.innerText = '';
+  // The real page records the turn as a user-query element before the answer
+  // bubble. The executor ties a reply to the turn this request created, so the
+  // fixture has to publish the same structure.
+  const turn = document.createElement('user-query');
+  turn.innerText = prompt;
+  document.getElementById('answers').appendChild(turn);
   const overlay = document.createElement('div');
   overlay.setAttribute('data-test-id', 'thinking-overlay-content');
   document.body.appendChild(overlay);
@@ -72,7 +78,11 @@ const composer = document.getElementById('composer');
 composer.addEventListener('keydown', async (e) => {
   if (e.key !== 'Enter') return;
   e.preventDefault();
+  const prompt = composer.textContent || '';
   composer.innerText = '';
+  const turn = document.createElement('user-query');
+  turn.innerText = prompt;
+  document.getElementById('answers').appendChild(turn);
   const overlay = document.createElement('div');
   overlay.setAttribute('data-test-id', 'thinking-overlay-content');
   document.body.appendChild(overlay);
@@ -669,5 +679,131 @@ func TestProfileIsCredentialOnlyForBrowserProfileTransports(t *testing.T) {
 		if ProfileIsCredential(p) {
 			t.Errorf("%q does not run on the shared profile, so it still needs a credential", p)
 		}
+	}
+}
+
+// geminiFixturePrefilledComposer starts with text already in the editor, which
+// is what a page that dropped an Enter key leaves behind.
+func geminiFixturePrefilledComposer(t *testing.T, reply, leftover string) *httptest.Server {
+	t.Helper()
+	page := fmt.Sprintf(`<!doctype html><html><body>
+<div id="composer-host"><div class="ql-editor" id="composer" contenteditable="true">%s</div></div>
+<div id="answers"></div>
+<script>
+const reply = %q;
+const composer = document.getElementById('composer');
+composer.addEventListener('keydown', async (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const prompt = composer.textContent || '';
+  composer.innerText = '';
+  const turn = document.createElement('user-query');
+  turn.innerText = prompt;
+  document.getElementById('answers').appendChild(turn);
+  const bubble = document.createElement('model-response');
+  document.getElementById('answers').appendChild(bubble);
+  bubble.textContent = reply + '|prompt=' + prompt;
+});
+</script></body></html>`, leftover, reply)
+
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, page)
+	}))
+}
+
+// geminiFixtureDropsFirstEnter ignores the first Enter, which real pages do
+// while the SPA is still booting.
+func geminiFixtureDropsFirstEnter(t *testing.T, reply string) *httptest.Server {
+	t.Helper()
+	page := fmt.Sprintf(`<!doctype html><html><body>
+<div id="composer-host"><div class="ql-editor" id="composer" contenteditable="true"></div></div>
+<div id="answers"></div>
+<script>
+const reply = %q;
+let enters = 0;
+const composer = document.getElementById('composer');
+composer.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  enters += 1;
+  if (enters === 1) return;
+  const prompt = composer.textContent || '';
+  composer.innerText = '';
+  const turn = document.createElement('user-query');
+  turn.innerText = prompt;
+  document.getElementById('answers').appendChild(turn);
+  const bubble = document.createElement('model-response');
+  document.getElementById('answers').appendChild(bubble);
+  bubble.textContent = reply + '|prompt=' + prompt;
+});
+</script></body></html>`, reply)
+
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, page)
+	}))
+}
+
+// A prompt left in the editor by an earlier page must never be sent together
+// with the new one: two prompts in one turn makes the site answer the older
+// instruction, which returns a plausible but wrong answer instead of an error.
+func TestGeminiWebClearsLeftoverComposerText(t *testing.T) {
+	requireBrowser(t)
+	srv := geminiFixturePrefilledComposer(t, "FRESH", "Reply with exactly: OLD")
+	defer srv.Close()
+	t.Setenv("LAMROUTER_GEMINI_WEB_URL", srv.URL)
+
+	encoded, _ := json.Marshal(map[string]any{
+		"model":    "gemini-3.1-pro",
+		"messages": []map[string]any{{"role": "user", "content": "new prompt"}},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	rec := httptest.NewRecorder()
+	if err := ForwardGeminiWeb(rec, &Request{Ctx: ctx, APIKey: "__Sec...on", Body: encoded}); err != nil {
+		t.Fatalf("chat failed: %v", err)
+	}
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || len(out.Choices) == 0 {
+		t.Fatalf("decode: %v (body %s)", err, rec.Body.String())
+	}
+	content := out.Choices[0].Message.Content
+	if strings.Contains(content, "OLD") {
+		t.Errorf("the leftover prompt was sent with the new one: %q", content)
+	}
+	if !strings.Contains(content, "prompt=new prompt") {
+		t.Errorf("the new prompt did not arrive alone: %q", content)
+	}
+}
+
+// A dropped Enter has to be retried. Without the retry the request waits for a
+// reply that was never asked for.
+func TestGeminiWebRetriesDroppedSubmit(t *testing.T) {
+	requireBrowser(t)
+	srv := geminiFixtureDropsFirstEnter(t, "RETRIED")
+	defer srv.Close()
+	t.Setenv("LAMROUTER_GEMINI_WEB_URL", srv.URL)
+
+	encoded, _ := json.Marshal(map[string]any{
+		"model":    "gemini-3.1-pro",
+		"messages": []map[string]any{{"role": "user", "content": "submit me"}},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	rec := httptest.NewRecorder()
+	if err := ForwardGeminiWeb(rec, &Request{Ctx: ctx, APIKey: "__Sec...on", Body: encoded}); err != nil {
+		t.Fatalf("chat failed: %v", err)
+	}
+	if !strings.Contains(rec.Body.String(), "RETRIED") {
+		t.Errorf("the second Enter did not submit the prompt: %s", rec.Body.String())
 	}
 }

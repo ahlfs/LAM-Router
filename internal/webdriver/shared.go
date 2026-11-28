@@ -26,6 +26,12 @@ type sharedBrowser struct {
 	opts Options
 	idle time.Duration
 
+	// noRetire keeps the browser alive until the process or the machine ends.
+	// A site that ties its session to the browser instance — Google does — has
+	// no recovery once that window closes: the on-disk profile is not enough to
+	// sign a new process in, so every retire costs the operator a fresh login.
+	noRetire bool
+
 	mu   sync.Mutex // guards sess
 	sess *Session
 	use  sync.Mutex // held while a request drives the page
@@ -44,7 +50,11 @@ func sharedKey(opts Options) string {
 	return fmt.Sprintf("%s|%t|%s", opts.ProfileDir, opts.Visible, opts.UserAgent)
 }
 
+// sharedBrowserFor returns the lease entry for opts. An idle below zero means
+// the caller cannot survive a retire, so the browser is kept for good; zero
+// means the default window.
 func sharedBrowserFor(opts Options, idle time.Duration) *sharedBrowser {
+	keepForever := idle < 0
 	if idle <= 0 {
 		idle = DefaultSharedIdle
 	}
@@ -53,8 +63,18 @@ func sharedBrowserFor(opts Options, idle time.Duration) *sharedBrowser {
 	defer sharedMu.Unlock()
 	sb, ok := sharedPool[key]
 	if !ok {
-		sb = &sharedBrowser{opts: opts, idle: idle}
+		sb = &sharedBrowser{opts: opts, idle: idle, noRetire: keepForever}
 		sharedPool[key] = sb
+		return sb
+	}
+	if keepForever && !sb.noRetire {
+		sb.noRetire = true
+		sb.timerMu.Lock()
+		if sb.timer != nil {
+			sb.timer.Stop()
+			sb.timer = nil
+		}
+		sb.timerMu.Unlock()
 	}
 	return sb
 }
@@ -107,6 +127,10 @@ func (sb *sharedBrowser) touch() {
 	sb.last = time.Now()
 	if sb.timer != nil {
 		sb.timer.Stop()
+		sb.timer = nil
+	}
+	if sb.noRetire {
+		return
 	}
 	sb.timer = time.AfterFunc(sb.idle, sb.retire)
 }
@@ -116,7 +140,7 @@ func (sb *sharedBrowser) touch() {
 // cut off mid-flight.
 func (sb *sharedBrowser) retire() {
 	sb.timerMu.Lock()
-	if time.Since(sb.last) < sb.idle {
+	if sb.noRetire || time.Since(sb.last) < sb.idle {
 		sb.timerMu.Unlock()
 		return
 	}
@@ -176,7 +200,9 @@ func AdoptShared(opts Options, browserCtx context.Context, cleanup func()) *Sess
 	// that is still locked ("Opening in existing browser session").
 	browserCtx = context.WithoutCancel(browserCtx)
 	sess := &Session{browserCtx: browserCtx, cancel: cleanup}
-	sb := sharedBrowserFor(opts, 0)
+	// -1: the process that signed in is the credential. Retiring it would end
+	// the session, so this lease outlives any idle window.
+	sb := sharedBrowserFor(opts, -1)
 
 	sb.mu.Lock()
 	if sb.sess != nil {
