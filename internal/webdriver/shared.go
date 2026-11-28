@@ -200,6 +200,9 @@ func AdoptShared(opts Options, browserCtx context.Context, cleanup func()) *Sess
 	// that is still locked ("Opening in existing browser session").
 	browserCtx = context.WithoutCancel(browserCtx)
 	sess := &Session{browserCtx: browserCtx, cancel: cleanup}
+	// The adopted browser draws into the nested desktop when one is running,
+	// so parking it hides that window rather than moving its own.
+	sess.nested = nestedRunning()
 	// -1: the process that signed in is the credential. Retiring it would end
 	// the session, so this lease outlives any idle window.
 	sb := sharedBrowserFor(opts, -1)

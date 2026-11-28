@@ -159,11 +159,17 @@ type Options struct {
 	// persistent browser needs a ProfileDir: the address it listens on is
 	// stored in that directory.
 	Persist bool
-	// Offscreen parks the window past the right edge of the desktop instead of
-	// leaving it in front of the operator. The browser still counts as visible,
-	// so a page that renders only when visible keeps working; it simply is not
-	// in the way. Login windows ignore this: a person has to see those.
+	// Offscreen keeps the browser off the desktop instead of leaving it in
+	// front of the operator. The browser still counts as visible, so a page
+	// that renders only when visible keeps working; it simply is not in the
+	// way. Login windows ignore this: a person has to see those.
 	Offscreen bool
+	// Nested runs the browser on a nested desktop, which is one window of the
+	// real desktop. Hiding that window takes the browser off the screen while
+	// the page still reports itself as visible, which parking a window cannot
+	// do on a desktop with several monitors. Ignored when nesting is
+	// unavailable; the launch then falls back to the real desktop.
+	Nested bool
 }
 
 // displayAvailable reports whether a visible Chromium window can start. A
@@ -183,6 +189,9 @@ type Session struct {
 	persist    bool
 	profileKey string
 	release    func()
+	// nested marks a browser that draws into the nested desktop, so hiding
+	// the host window is what takes it off the screen.
+	nested bool
 }
 
 // profileLocks serialises sessions that share a profile directory.
@@ -275,6 +284,26 @@ func Launch(ctx context.Context, opts Options) (*Session, error) {
 		}
 	}
 
+	allocOptsEnv := make([]chromedp.ExecAllocatorOption, 0, 1)
+
+	// The nested desktop has to exist before the allocator starts: the browser
+	// inherits DISPLAY at launch and cannot be moved afterwards.
+	nested := false
+	if opts.Nested && OffscreenEnabled() {
+		if env, err := nestedEnviron(); err == nil {
+			nested = true
+			// A sign-in happens in this window, so it is put back on the
+			// desktop for the harvest that needs a person, and left hidden for
+			// a request that does not.
+			if !opts.Offscreen {
+				showNestedHost()
+			}
+			allocOptsEnv = append(allocOptsEnv, chromedp.Env(env...))
+		} else {
+			fmt.Printf("[browser] no second screen (%v); the window is parked off the desktop instead\n", err)
+		}
+	}
+
 	// A persistent browser that is still running is the credential itself:
 	// attaching to it reuses the live session, and starting a second Chromium
 	// on the same profile would fail on the singleton lock anyway.
@@ -283,6 +312,9 @@ func Launch(ctx context.Context, opts Options) (*Session, error) {
 			sess.profileKey = strings.TrimSpace(opts.ProfileDir)
 			sess.release = releaseProfile
 			sess.held = true
+			// An attached browser keeps the display it was started on, so the
+			// answer comes from the process that is already running.
+			sess.nested = nestedRunning()
 			parkOffscreen(sess, opts)
 			return sess, nil
 		}
@@ -305,17 +337,20 @@ func Launch(ctx context.Context, opts Options) (*Session, error) {
 		chromedp.UserDataDir(dir),
 		chromedp.WindowSize(1280, 900),
 	)
+	allocOpts = append(allocOpts, allocOptsEnv...)
 	// DefaultExecAllocatorOptions turns headless on. A headless browser cannot
 	// reuse a session that a visible window signed: it announces
 	// "HeadlessChrome" and sends no client-hint brands, so the site treats the
 	// replay as a stolen cookie and drops the session. Opt in explicitly.
 	if visible {
 		allocOpts = append(allocOpts, chromedp.Flag("headless", false))
-		if opts.Offscreen && OffscreenEnabled() {
+		if opts.Offscreen && OffscreenEnabled() && !nested {
 			// Parked from the first paint, so the window never appears on the
-			// desktop, not even for one frame.
+			// desktop, not even for one frame. Only used as a fallback: a
+			// window manager pulls such a window back onto a monitor.
+			parkX, parkY := OffscreenOrigin()
 			allocOpts = append(allocOpts, chromedp.Flag("window-position",
-				fmt.Sprintf("%d,%d", offscreenWindowX, offscreenWindowY)))
+				fmt.Sprintf("%d,%d", parkX, parkY)))
 		}
 	}
 	// Only override the UA when the caller asks for one. Chromium's own string
@@ -385,6 +420,7 @@ func Launch(ctx context.Context, opts Options) (*Session, error) {
 		persist:    opts.Persist,
 		profileKey: strings.TrimSpace(opts.ProfileDir),
 		release:    releaseProfile,
+		nested:     nested,
 	}
 	// The launch flag parks the window; this repeats the move for the case
 	// where the window manager ignored it, and for a browser that was already

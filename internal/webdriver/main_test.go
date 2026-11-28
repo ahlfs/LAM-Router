@@ -12,60 +12,24 @@ package webdriver
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 )
 
 func TestMain(m *testing.M) {
+	// The nested-display record names the display this machine runs. A test
+	// run must keep its own, or it could point a later router start at a
+	// display the test already stopped.
+	stateDir, err := os.MkdirTemp("", "lamrouter-webdriver-state-")
+	if err == nil {
+		_ = os.Setenv("LAMROUTER_NESTED_STATE", filepath.Join(stateDir, "nested-display"))
+	}
 	code := m.Run()
 	sweepOrphanTestBrowsers()
+	if stateDir != "" {
+		_ = os.RemoveAll(stateDir)
+	}
 	os.Exit(code)
-}
-
-// sweepOrphanTestBrowsers kills main Chromium processes whose profile directory
-// no longer exists.
-//
-// TempDir removes a test's profile when the test ends, so a surviving process
-// points at a path that is gone. That signature cannot match the live profile,
-// which exists for as long as the router does.
-func sweepOrphanTestBrowsers() {
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil {
-			continue
-		}
-		cmdline, err := os.ReadFile("/proc/" + entry.Name() + "/cmdline")
-		if err != nil {
-			continue
-		}
-		// Chromium here is exec'd with a single space-joined argument rather
-		// than a NUL-separated argv, so both separators are flattened before
-		// the flags can be read.
-		args := strings.Fields(strings.ReplaceAll(string(cmdline), "\x00", " "))
-
-		dir := ""
-		mainProcess := true
-		for _, arg := range args {
-			if strings.HasPrefix(arg, "--user-data-dir=") {
-				dir = strings.TrimPrefix(arg, "--user-data-dir=")
-			}
-			if strings.HasPrefix(arg, "--type=") {
-				mainProcess = false
-			}
-		}
-		if dir == "" || !mainProcess {
-			continue
-		}
-		if isAbandonedTestProfile(dir) {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	}
 }
 
 // isAbandonedTestProfile reports whether dir is a test profile that no longer
@@ -86,4 +50,20 @@ func isAbandonedTestProfile(dir string) bool {
 	}
 	_, statErr := os.Stat(dir)
 	return os.IsNotExist(statErr)
+}
+
+// chromiumProfileFromArgs reads the profile directory and whether this process
+// is the browser itself rather than one of its renderers, from a command line
+// already flattened into fields.
+func chromiumProfileFromArgs(args []string) (dir string, mainProcess bool) {
+	mainProcess = true
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "--user-data-dir=") {
+			dir = strings.TrimPrefix(arg, "--user-data-dir=")
+		}
+		if strings.HasPrefix(arg, "--type=") {
+			mainProcess = false
+		}
+	}
+	return dir, mainProcess
 }

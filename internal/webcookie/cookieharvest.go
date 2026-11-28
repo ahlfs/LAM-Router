@@ -211,9 +211,13 @@ func openBrowser(ctx context.Context, spec LoginSpec) (context.Context, func(), 
 			}
 		}
 	}
+	// Nested: the sign-in happens in one window of a nested desktop, so the
+	// browser can be taken off the screen afterwards without closing it. The
+	// window itself stays visible here, because a person has to type in it.
 	sess, err := webdriver.LaunchDetached(ctx, webdriver.Options{
 		ProfileDir: dir,
 		Visible:    true,
+		Nested:     true,
 		Timeout:    60 * time.Second,
 	})
 	if err != nil {
@@ -667,6 +671,11 @@ func HarvestCookie(ctx context.Context, spec LoginSpec, timeout time.Duration) (
 					webdriver.AdoptShared(webdriver.Options{ProfileDir: dir, Visible: true, Offscreen: true}, browserCtx, cleanup)
 					adopted = true
 					fmt.Printf("[harvest] browser handed to the request lease provider=%s\n", spec.Provider)
+					// The sign-in is finished, so the window that carries it can
+					// leave the desktop. The browser keeps running inside it.
+					if herr := webdriver.HideNestedHost(); herr != nil {
+						fmt.Printf("[harvest] nested window stays on screen: %v\n", herr)
+					}
 				}
 			}
 			return credential, nil

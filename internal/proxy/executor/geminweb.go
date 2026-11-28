@@ -715,6 +715,142 @@ func geminiWaitReply(sess *webdriver.Session, ctx context.Context, base geminiRe
 	}
 }
 
+// geminiRefusalMarkers are the phrases the Gemini web UI uses when its own
+// safety filter declines a prompt. They are the model's answer, not a transport
+// error, but passing one through as content hides the reason: a client renders
+// it as a normal reply and never retries.
+//
+// Kept narrow on purpose. A wider net (for example "I cannot help") would catch
+// legitimate answers that quote or discuss a refusal.
+var geminiRefusalMarkers = []string{
+	"against my guidelines",
+	"go against my guidelines",
+	"i can't help with that request",
+}
+
+// geminiRefusalOpeners are the ways a canned refusal begins. The gate holds
+// text only while it can still become one of these, which is what lets an
+// ordinary answer stream from its first token: "Merah," diverges on its first
+// character and is released at once.
+//
+// Keep these as beginnings, not whole sentences. A reply that opens like a
+// refusal is still cheap to hold: the marker check decides it within the probe
+// window, or the window releases it.
+var geminiRefusalOpeners = []string{
+	"i can help with",
+	"i can't help with",
+	"i cannot help with",
+	"i'm sorry, but i can't help",
+	"i'm sorry, but i cannot help",
+}
+
+// geminiRefusalProbeChars is the longest head the gate will ever hold. A reply
+// that is still ambiguous after this many characters is not a canned refusal,
+// and holding more would delay a legitimate answer for no benefit.
+const geminiRefusalProbeChars = 220
+
+// geminiRefusalScanRunes bounds the verdict to the head of a reply.
+const geminiRefusalScanRunes = 600
+
+func geminiRefused(text string) bool {
+	// Only the head is inspected: a canned refusal is a single short sentence,
+	// while a long legitimate answer could quote the phrase further down.
+	if r := []rune(text); len(r) > geminiRefusalScanRunes {
+		text = string(r[:geminiRefusalScanRunes])
+	}
+	low := strings.ToLower(text)
+	for _, marker := range geminiRefusalMarkers {
+		if strings.Contains(low, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func geminiRefusalPayload(text string) string {
+	enc, _ := json.Marshal(map[string]any{"error": map[string]any{
+		"message": fmt.Sprintf("gemini-web: Gemini's own safety filter declined this prompt — this is the model's refusal, not a router, session, or sign-in problem. The site answered: %q. Retry with a different model (for example gemini-web/gemini-4-hydrogen) or rephrase the request.", strings.TrimSpace(text)),
+		"type":    "content_filter",
+	}})
+	return string(enc)
+}
+
+func geminiRefusalError(text string) error {
+	return &proxy.UpstreamError{StatusCode: http.StatusBadRequest, Body: []byte(geminiRefusalPayload(text))}
+}
+
+// geminiReplyGate holds back the head of a streamed reply until a refusal can
+// be ruled in or out, so a refusal is never emitted as answer content.
+type geminiReplyGate struct {
+	held     strings.Builder
+	decided  bool
+	refused  bool
+	released strings.Builder
+}
+
+// Push takes one delta and returns the text that may be written to the client.
+//
+// The head is released as soon as it can no longer become a canned refusal, so
+// a normal answer keeps streaming token by token instead of arriving as one
+// block after a fixed delay.
+func (g *geminiReplyGate) Push(delta string) string {
+	if g.decided {
+		if g.refused {
+			return ""
+		}
+		return delta
+	}
+	g.held.WriteString(delta)
+	text := g.held.String()
+	if geminiRefused(text) {
+		g.decided = true
+		g.refused = true
+		return ""
+	}
+	if !geminiCouldBeRefusal(text) || g.held.Len() >= geminiRefusalProbeChars {
+		g.decided = true
+		g.released.WriteString(text)
+		return text
+	}
+	return ""
+}
+
+// geminiCouldBeRefusal reports whether text can still turn into one of the
+// canned refusals. While it can, the text stays held; once it cannot, holding
+// it back would only delay a real answer.
+func geminiCouldBeRefusal(text string) bool {
+	low := strings.ToLower(strings.TrimLeft(text, " 	\r\n"))
+	if low == "" {
+		return true
+	}
+	for _, opener := range geminiRefusalOpeners {
+		if strings.HasPrefix(opener, low) || strings.HasPrefix(low, opener) {
+			return true
+		}
+	}
+	return false
+}
+
+// Finish resolves the verdict for a reply shorter than the probe window and
+// returns any text still held back.
+func (g *geminiReplyGate) Finish() (string, bool) {
+	if g.decided {
+		return "", g.refused
+	}
+	g.decided = true
+	text := g.held.String()
+	if geminiRefused(text) {
+		g.refused = true
+		return "", true
+	}
+	g.released.WriteString(text)
+	return text, false
+}
+
+// Held returns everything the gate received, which is the refusal text when the
+// verdict was a refusal.
+func (g *geminiReplyGate) Held() string { return g.held.String() }
+
 // geminiChunk renders one OpenAI streaming chunk.
 func geminiChunk(id, model string, created int64, delta map[string]any, finish any) string {
 	chunk := map[string]any{
@@ -844,6 +980,9 @@ func ForwardGeminiWeb(w http.ResponseWriter, req *Request) error {
 		if werr != nil {
 			return geminiUpstreamFailure(werr)
 		}
+		if geminiRefused(text) {
+			return geminiRefusalError(text)
+		}
 		if strings.TrimSpace(text) == "" {
 			return &proxy.UpstreamError{StatusCode: http.StatusBadGateway, Body: []byte(`{"error":{"message":"gemini-web: the page produced no reply text","type":"upstream_error"}}`)}
 		}
@@ -881,12 +1020,29 @@ func ForwardGeminiWeb(w http.ResponseWriter, req *Request) error {
 		flusher.Flush()
 	}
 
-	_, werr := geminiWaitReply(sess, ctx, base, func(delta string) {
+	gate := &geminiReplyGate{}
+	writeDelta := func(delta string) {
 		_, _ = io.WriteString(w, geminiChunk(chunkID, model, created, map[string]any{"content": delta}, nil))
 		if flusher != nil {
 			flusher.Flush()
 		}
+	}
+
+	_, werr := geminiWaitReply(sess, ctx, base, func(delta string) {
+		if out := gate.Push(delta); out != "" {
+			writeDelta(out)
+		}
 	})
+	if tail, refused := gate.Finish(); refused {
+		_, _ = io.WriteString(w, "data: "+geminiRefusalPayload(gate.Held())+"\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return nil
+	} else if tail != "" {
+		writeDelta(tail)
+	}
 	if werr != nil {
 		encodedErr, _ := json.Marshal(map[string]any{"error": map[string]any{"message": werr.Error(), "type": "upstream_error"}})
 		_, _ = io.WriteString(w, "data: "+string(encodedErr)+"\n\n")
@@ -1050,7 +1206,7 @@ func geminiSelectMode(sess *webdriver.Session, ctx context.Context, m geminiWebM
 func geminiLaunchOpts() webdriver.Options {
 	dir, err := webdriver.PersistentProfileDir()
 	if err != nil {
-		return webdriver.Options{Visible: true, Persist: true, Offscreen: true}
+		return webdriver.Options{Visible: true, Persist: true, Offscreen: true, Nested: true}
 	}
 	// Persist: the signed-in Chromium is the session. Google refuses the same
 	// jar replayed from another process, so requests attach to the window that
@@ -1059,7 +1215,12 @@ func geminiLaunchOpts() webdriver.Options {
 	// Offscreen keeps that window out of the operator's way. It must stay a
 	// real window rather than a hidden one: the page and Google both treat a
 	// hidden window differently, and the session dies.
-	return webdriver.Options{ProfileDir: dir, Visible: true, Persist: true, Offscreen: true}
+	//
+	// Nested puts the window on a screen of its own, which is one window of
+	// the real desktop. Hiding that one window is what actually takes the
+	// browser off the screen: a window manager refuses to park a window off a
+	// desktop that has several monitors.
+	return webdriver.Options{ProfileDir: dir, Visible: true, Persist: true, Offscreen: true, Nested: true}
 }
 
 // ProbeGeminiWeb checks that the cookie opens a chat session without spending a

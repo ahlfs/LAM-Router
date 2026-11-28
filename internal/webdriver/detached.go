@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -43,7 +42,26 @@ func LaunchDetached(ctx context.Context, opts Options) (*Session, error) {
 		return nil, err
 	}
 
+	// The nested desktop has to exist before Chromium starts: the browser
+	// inherits DISPLAY at launch and cannot be moved to another screen later.
+	nested := false
+	var nestedEnv []string
+	if opts.Nested && OffscreenEnabled() {
+		if env, err := nestedEnviron(); err == nil {
+			nested = true
+			// A sign-in needs the window on screen; a request does not.
+			if !opts.Offscreen {
+				showNestedHost()
+			}
+			nestedEnv = append(nestedEnv, env...)
+		} else {
+			fmt.Printf("[browser] no second screen (%v); the window is parked off the desktop instead\n", err)
+		}
+	}
+
 	if sess, ok := attachPersistent(ctx, realDir, timeout); ok {
+		// An attached browser keeps the display it was started on.
+		sess.nested = nestedRunning()
 		parkOffscreen(sess, opts)
 		return sess, nil
 	}
@@ -82,10 +100,11 @@ func LaunchDetached(ctx context.Context, opts Options) (*Session, error) {
 		// mismatch as a stolen cookie, so this path is only for machines with
 		// no display at all.
 		args = append(args, "--headless=new")
-	} else if opts.Offscreen {
+	} else if opts.Offscreen && !nested {
 		// Parked before the first paint, so the automation window never
 		// blinks onto the desktop at all.
-		args = append(args, fmt.Sprintf("--window-position=%d,%d", offscreenWindowX, offscreenWindowY))
+		parkX, parkY := OffscreenOrigin()
+		args = append(args, fmt.Sprintf("--window-position=%d,%d", parkX, parkY))
 	}
 	args = append(args, "about:blank")
 
@@ -102,10 +121,13 @@ func LaunchDetached(ctx context.Context, opts Options) (*Session, error) {
 		cmd = exec.Command(launcher, append([]string{"--fork", path}, args...)...)
 	} else {
 		cmd = exec.Command(path, args...)
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		startDetached(cmd)
 	}
 	cmd.Stdout = nil
 	cmd.Stderr = nil
+	if len(nestedEnv) > 0 {
+		cmd.Env = append(os.Environ(), nestedEnv...)
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("browser: start the detached chromium: %w", err)
 	}
@@ -117,6 +139,7 @@ func LaunchDetached(ctx context.Context, opts Options) (*Session, error) {
 	for {
 		if wsURL, ok := devToolsAddr(realDir); ok && browserAnswers(wsURL) {
 			if sess, attached := attachPersistent(ctx, realDir, 10*time.Second); attached {
+				sess.nested = nested
 				parkOffscreen(sess, opts)
 				return sess, nil
 			}
@@ -155,7 +178,7 @@ func KillDetached(profileDir string) error {
 	}
 	for _, pid := range pids {
 		if proc, err := os.FindProcess(pid); err == nil {
-			_ = proc.Signal(syscall.SIGTERM)
+			_ = stopGracefully(proc)
 		}
 	}
 	if waitPidsGone(pids, 5*time.Second) {
@@ -163,7 +186,7 @@ func KillDetached(profileDir string) error {
 	}
 	for _, pid := range pidsForProfile(dir) {
 		if proc, err := os.FindProcess(pid); err == nil {
-			_ = proc.Signal(syscall.SIGKILL)
+			_ = stopForcibly(proc)
 		}
 	}
 	waitPidsGone(pids, 5*time.Second)
