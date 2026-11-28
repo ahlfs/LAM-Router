@@ -95,7 +95,7 @@ func (h *ChatHandler) handleAccountFallback(
 			providerCfg, pErr := h.getProviderConfig(provider, connData)
 			if pErr == nil && providerCfg.DefaultAPIKey != "" {
 				apiKey = providerCfg.DefaultAPIKey
-			} else {
+			} else if !executor.ProfileIsCredential(provider) {
 				continue
 			}
 		}
@@ -173,7 +173,7 @@ func (h *ChatHandler) tryForwardWithConnection(
 	if apiKey == "" {
 		if providerCfg.DefaultAPIKey != "" {
 			apiKey = providerCfg.DefaultAPIKey
-		} else {
+		} else if !executor.ProfileIsCredential(provider) {
 			return &upstreamError{StatusCode: http.StatusUnauthorized, Body: []byte(`{"error":{"message":"no API key found","type":"auth_error","code":401}}`)}
 		}
 	}

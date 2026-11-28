@@ -13,6 +13,7 @@ import (
 	"lamrouter/internal/handlerutil"
 	"lamrouter/internal/models"
 	"lamrouter/internal/providers"
+	"lamrouter/internal/proxy/executor"
 )
 
 // multimodalPath returns the sub-endpoint URL for a multimodal service.
@@ -75,7 +76,7 @@ func (h *ChatHandler) buildProviderCtx(modelInfo *ModelInfo) (*ModelInfo, *model
 		return nil, nil, err
 	}
 	apiKey := extractAPIKey(connData)
-	if apiKey == "" {
+	if apiKey == "" && !executor.ProfileIsCredential(modelInfo.Provider) {
 		return nil, nil, fmt.Errorf("no API key found")
 	}
 	ctx := &modelsProviderCtx{

@@ -656,3 +656,18 @@ func TestGeminiImageOverChatPointsAtImageEndpoint(t *testing.T) {
 		t.Errorf("gemini-image is in the mode id list, so it must not be rejected against it: %s", body)
 	}
 }
+
+// A cookie connection can legitimately carry no stored credential once the
+// browser profile is the sign-in. The connection selector used to skip such a
+// connection, which turned "profile is the credential" into "no available
+// connections". The selector asks this predicate before it skips.
+func TestProfileIsCredentialOnlyForBrowserProfileTransports(t *testing.T) {
+	if !ProfileIsCredential("gemini-web") {
+		t.Error("gemini-web signs in through the browser profile, so an empty credential must not skip it")
+	}
+	for _, p := range []string{"deepseek-web", "grok-web", "perplexity-web", "uc-web", "muse-web", "river", ""} {
+		if ProfileIsCredential(p) {
+			t.Errorf("%q does not run on the shared profile, so it still needs a credential", p)
+		}
+	}
+}

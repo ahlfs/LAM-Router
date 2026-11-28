@@ -723,6 +723,18 @@ func geminiBlocked(reason string) string {
 	return "gemini-web: Google refused this account — " + reason
 }
 
+// ProfileIsCredential reports providers whose sign-in lives in the router's own
+// browser profile rather than in a stored credential. For these, an empty
+// apiKey is not a reason to skip the connection: the profile is what signs the
+// request in, and demanding a stored copy is what produced dead sessions.
+func ProfileIsCredential(provider string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "gemini-web":
+		return true
+	}
+	return false
+}
+
 // GeminiWebModelIDs returns the ids this transport serves: one id per entry of
 // the live model picker, plus the image id.
 func GeminiWebModelIDs() []string {
