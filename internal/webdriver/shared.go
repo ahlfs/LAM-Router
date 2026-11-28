@@ -215,6 +215,11 @@ func AdoptShared(opts Options, browserCtx context.Context, cleanup func()) *Sess
 	sb.sess = sess
 	sb.mu.Unlock()
 
+	// The sign-in is done, so the window has no viewer left. Parking it keeps
+	// the session's process alive without leaving a stray window on the
+	// desktop for the life of the machine.
+	parkOffscreen(sess, opts)
+
 	sb.touch()
 	return sess
 }

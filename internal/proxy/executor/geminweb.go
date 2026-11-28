@@ -1050,12 +1050,16 @@ func geminiSelectMode(sess *webdriver.Session, ctx context.Context, m geminiWebM
 func geminiLaunchOpts() webdriver.Options {
 	dir, err := webdriver.PersistentProfileDir()
 	if err != nil {
-		return webdriver.Options{Visible: true, Persist: true}
+		return webdriver.Options{Visible: true, Persist: true, Offscreen: true}
 	}
 	// Persist: the signed-in Chromium is the session. Google refuses the same
 	// jar replayed from another process, so requests attach to the window that
 	// logged in instead of starting their own.
-	return webdriver.Options{ProfileDir: dir, Visible: true, Persist: true}
+	//
+	// Offscreen keeps that window out of the operator's way. It must stay a
+	// real window rather than a hidden one: the page and Google both treat a
+	// hidden window differently, and the session dies.
+	return webdriver.Options{ProfileDir: dir, Visible: true, Persist: true, Offscreen: true}
 }
 
 // ProbeGeminiWeb checks that the cookie opens a chat session without spending a

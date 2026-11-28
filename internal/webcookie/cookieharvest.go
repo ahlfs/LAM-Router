@@ -664,7 +664,7 @@ func HarvestCookie(ctx context.Context, spec LoginSpec, timeout time.Duration) (
 		case ok:
 			if spec.KeepBrowser {
 				if dir, derr := profileDir(); derr == nil {
-					webdriver.AdoptShared(webdriver.Options{ProfileDir: dir, Visible: true}, browserCtx, cleanup)
+					webdriver.AdoptShared(webdriver.Options{ProfileDir: dir, Visible: true, Offscreen: true}, browserCtx, cleanup)
 					adopted = true
 					fmt.Printf("[harvest] browser handed to the request lease provider=%s\n", spec.Provider)
 				}

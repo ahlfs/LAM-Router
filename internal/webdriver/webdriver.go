@@ -159,6 +159,11 @@ type Options struct {
 	// persistent browser needs a ProfileDir: the address it listens on is
 	// stored in that directory.
 	Persist bool
+	// Offscreen parks the window past the right edge of the desktop instead of
+	// leaving it in front of the operator. The browser still counts as visible,
+	// so a page that renders only when visible keeps working; it simply is not
+	// in the way. Login windows ignore this: a person has to see those.
+	Offscreen bool
 }
 
 // displayAvailable reports whether a visible Chromium window can start. A
@@ -278,6 +283,7 @@ func Launch(ctx context.Context, opts Options) (*Session, error) {
 			sess.profileKey = strings.TrimSpace(opts.ProfileDir)
 			sess.release = releaseProfile
 			sess.held = true
+			parkOffscreen(sess, opts)
 			return sess, nil
 		}
 	}
@@ -305,6 +311,12 @@ func Launch(ctx context.Context, opts Options) (*Session, error) {
 	// replay as a stolen cookie and drops the session. Opt in explicitly.
 	if visible {
 		allocOpts = append(allocOpts, chromedp.Flag("headless", false))
+		if opts.Offscreen && OffscreenEnabled() {
+			// Parked from the first paint, so the window never appears on the
+			// desktop, not even for one frame.
+			allocOpts = append(allocOpts, chromedp.Flag("window-position",
+				fmt.Sprintf("%d,%d", offscreenWindowX, offscreenWindowY)))
+		}
 	}
 	// Only override the UA when the caller asks for one. Chromium's own string
 	// already matches its Sec-CH-UA client hints; an override that disagrees
@@ -363,7 +375,7 @@ func Launch(ctx context.Context, opts Options) (*Session, error) {
 		return nil, fmt.Errorf("browser: launch Chromium: %w", err)
 	}
 
-	return &Session{
+	sess := &Session{
 		browserCtx: browserCtx,
 		cancel: func() {
 			cancelBrowser()
@@ -373,7 +385,12 @@ func Launch(ctx context.Context, opts Options) (*Session, error) {
 		persist:    opts.Persist,
 		profileKey: strings.TrimSpace(opts.ProfileDir),
 		release:    releaseProfile,
-	}, nil
+	}
+	// The launch flag parks the window; this repeats the move for the case
+	// where the window manager ignored it, and for a browser that was already
+	// running before the flag existed.
+	parkOffscreen(sess, opts)
+	return sess, nil
 }
 
 // BrowserContext returns the context that carries the browser. Callers outside

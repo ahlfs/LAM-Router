@@ -44,6 +44,7 @@ func LaunchDetached(ctx context.Context, opts Options) (*Session, error) {
 	}
 
 	if sess, ok := attachPersistent(ctx, realDir, timeout); ok {
+		parkOffscreen(sess, opts)
 		return sess, nil
 	}
 
@@ -81,6 +82,10 @@ func LaunchDetached(ctx context.Context, opts Options) (*Session, error) {
 		// mismatch as a stolen cookie, so this path is only for machines with
 		// no display at all.
 		args = append(args, "--headless=new")
+	} else if opts.Offscreen {
+		// Parked before the first paint, so the automation window never
+		// blinks onto the desktop at all.
+		args = append(args, fmt.Sprintf("--window-position=%d,%d", offscreenWindowX, offscreenWindowY))
 	}
 	args = append(args, "about:blank")
 
@@ -112,6 +117,7 @@ func LaunchDetached(ctx context.Context, opts Options) (*Session, error) {
 	for {
 		if wsURL, ok := devToolsAddr(realDir); ok && browserAnswers(wsURL) {
 			if sess, attached := attachPersistent(ctx, realDir, 10*time.Second); attached {
+				parkOffscreen(sess, opts)
 				return sess, nil
 			}
 		}
