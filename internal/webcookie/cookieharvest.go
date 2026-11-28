@@ -634,9 +634,17 @@ func HarvestCookie(ctx context.Context, spec LoginSpec, timeout time.Duration) (
 	}()
 
 	// First Run binds the browser lifetime to browserCtx; a per-call timeout
-	// there would kill the window while the operator is still typing.
-	if _, err := chromedp.Run(browserCtx, chromedp.Navigate(spec.LoginURL)); err != nil {
-		return "", fmt.Errorf("%s: open the sign-in page: %w", spec.Provider, err)
+	// there would kill the window while the operator is still typing. The
+	// deadline therefore comes from a child context: cancelling it drops this
+	// tab only, and the browser keeps serving so a later poll can still read
+	// the session. Without it a page that never fires its load event blocks
+	// here forever, and the job that owns the window stays "running" with no
+	// way to retry.
+	navCtx, cancelNav := context.WithTimeout(browserCtx, 90*time.Second)
+	_, navErr := chromedp.Run(navCtx, chromedp.Navigate(spec.LoginURL))
+	cancelNav()
+	if navErr != nil {
+		return "", fmt.Errorf("%s: open the sign-in page: %w", spec.Provider, navErr)
 	}
 
 	deadline := time.Now().Add(timeout)

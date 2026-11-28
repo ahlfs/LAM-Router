@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -124,62 +126,110 @@ func LaunchDetached(ctx context.Context, opts Options) (*Session, error) {
 	}
 }
 
-// KillDetached stops the browser serving on a profile. The process is not a
-// child of this program, so it is stopped through its pid rather than by a
-// signal to a process group.
+// KillDetached stops every process serving profileDir and waits for them to go.
+//
+// The kill is driven by the process table, not by the DevTools port file: the
+// port file is written by a browser that has already finished starting, and it
+// is gone in exactly the case that matters, a browser left behind by a finished
+// run. The old version returned quietly when the file was missing, so a
+// leftover kept its profile lock and several hundred MB for good.
+//
+// SIGTERM comes first so Chromium can flush its cookie database, and SIGKILL is
+// only for a process that ignored the polite request.
 func KillDetached(profileDir string) error {
 	dir := strings.TrimSpace(profileDir)
 	if dir == "" {
 		return nil
 	}
-	wsURL, ok := devToolsAddr(dir)
-	if !ok || !browserAnswers(wsURL) {
+	dir = filepath.Clean(dir)
+
+	pids := pidsForProfile(dir)
+	if len(pids) == 0 {
 		return nil
 	}
-	// ws://127.0.0.1:PORT/devtools/browser/ID -> read PORT/json/list for its pid
-	port := portOf(wsURL)
-	if port == "" {
-		return fmt.Errorf("browser: no port in %s", wsURL)
-	}
-	pids, err := os.ReadDir("/proc")
-	if err != nil {
-		return err
-	}
-	for _, entry := range pids {
-		if !entry.IsDir() {
-			continue
+	for _, pid := range pids {
+		if proc, err := os.FindProcess(pid); err == nil {
+			_ = proc.Signal(syscall.SIGTERM)
 		}
-		pid := 0
-		if _, err := fmt.Sscanf(entry.Name(), "%d", &pid); err != nil || pid <= 0 {
+	}
+	if waitPidsGone(pids, 5*time.Second) {
+		return nil
+	}
+	for _, pid := range pidsForProfile(dir) {
+		if proc, err := os.FindProcess(pid); err == nil {
+			_ = proc.Signal(syscall.SIGKILL)
+		}
+	}
+	waitPidsGone(pids, 5*time.Second)
+	return nil
+}
+
+// pidsForProfile lists the processes whose command line names profileDir.
+//
+// The match is guarded by a boundary check: a plain prefix test would also
+// match ".../profile2" and kill an unrelated browser.
+func pidsForProfile(dir string) []int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	needle := "--user-data-dir=" + dir
+	var pids []int
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid <= 0 {
 			continue
 		}
 		raw, err := os.ReadFile("/proc/" + entry.Name() + "/cmdline")
 		if err != nil {
 			continue
 		}
-		cmdline := strings.ReplaceAll(string(raw), "\x00", " ")
-		if !strings.Contains(cmdline, "user-data-dir="+dir) {
+		cmdline := strings.ReplaceAll(string(raw), "\x00", " ") + " "
+		at := strings.Index(cmdline, needle)
+		if at < 0 {
 			continue
 		}
-		if !strings.Contains(cmdline, "--remote-debugging-port="+port) {
+		if rest := cmdline[at+len(needle):]; rest[0] != ' ' {
 			continue
 		}
-		if proc, err := os.FindProcess(pid); err == nil {
-			_ = proc.Signal(syscall.SIGTERM)
-		}
+		pids = append(pids, pid)
 	}
-	return nil
+	return pids
 }
 
-func portOf(wsURL string) string {
-	rest := strings.TrimPrefix(wsURL, "ws://")
-	host, _, ok := strings.Cut(rest, "/")
-	if !ok {
-		return ""
+// waitPidsGone reports whether every listed process exited before the timeout.
+// A killed process lingers briefly as a zombie, so a zombie counts as gone: it
+// holds no profile lock and no memory.
+func waitPidsGone(pids []int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		alive := 0
+		for _, pid := range pids {
+			if !processAlive(pid) {
+				continue
+			}
+			alive++
+		}
+		if alive == 0 {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	_, port, ok := strings.Cut(host, ":")
-	if !ok {
-		return ""
+}
+
+func processAlive(pid int) bool {
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
 	}
-	return port
+	// state follows the parenthesised command name, which may itself contain
+	// spaces, so the fields are read from the last ')'.
+	fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+	if len(fields) == 0 {
+		return false
+	}
+	return fields[0] != "Z"
 }

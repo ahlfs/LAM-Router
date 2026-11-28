@@ -12,6 +12,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ type webLoginJob struct {
 	Preview    string    `json:"credentialPreview,omitempty"`
 	Length     int       `json:"credentialLength,omitempty"`
 	StartedAt  time.Time `json:"startedAt"`
+	Deadline   time.Time `json:"deadline,omitempty"`
 	EndedAt    time.Time `json:"endedAt,omitempty"`
 }
 
@@ -85,6 +87,23 @@ func updateWebLoginJob(id string, apply func(*webLoginJob)) {
 	}
 }
 
+// settleIfExpired marks a job that outlived its own deadline as failed.
+//
+// A harvest can hang on the far side of a browser call that never returns: the
+// window never opens, the goroutine never settles, and every later click is
+// answered with "a window is already open". Enforcing the deadline here means
+// the UI always gets an answer and a retry is always possible, however the
+// browser behaves. The caller must hold the lock.
+func settleIfExpired(job *webLoginJob) {
+	if job.State != "running" || job.Deadline.IsZero() || time.Now().Before(job.Deadline) {
+		return
+	}
+	job.State = "error"
+	job.EndedAt = time.Now()
+	job.Message = "the sign-in window did not finish before its deadline, so the attempt was closed. " +
+		"Start the browser login again; if the window never appeared, the browser failed to open on this machine."
+}
+
 func getWebLoginJob(id string) (webLoginJob, bool) {
 	webLoginJobs.Lock()
 	defer webLoginJobs.Unlock()
@@ -92,6 +111,7 @@ func getWebLoginJob(id string) (webLoginJob, bool) {
 	if !ok {
 		return webLoginJob{}, false
 	}
+	settleIfExpired(job)
 	return *job, true
 }
 
@@ -100,15 +120,29 @@ func getWebLoginJob(id string) (webLoginJob, bool) {
 // Two harvests on one shared profile race: the newcomer clears the profile
 // directory that the first one is signing into, and the sign-in that already
 // succeeded is lost. Callers reuse the running job instead of starting another.
+// A job past its deadline is not running any more, so it is settled and
+// skipped rather than wedging the provider forever.
 func findRunningWebLoginJob(provider string) (string, bool) {
 	webLoginJobs.Lock()
 	defer webLoginJobs.Unlock()
 	for _, job := range webLoginJobs.items {
-		if job.State == "running" && job.Provider == provider {
+		if job.State != "running" || job.Provider != provider {
+			continue
+		}
+		settleIfExpired(job)
+		if job.State == "running" {
 			return job.ID, true
 		}
 	}
 	return "", false
+}
+
+// runWebLogin is the credential step behind a login job. It is a variable so a
+// test can replace it: a handler test that reached the real harvest would reset
+// the operator's live browser profile and throw away a sign-in that already
+// succeeded, which looks exactly like the site revoking the session.
+var runWebLogin = func(h *RouterAPIHandler, ctx context.Context, provider string, timeout time.Duration) (webLoginResult, error) {
+	return h.executeWebLogin(ctx, provider, timeout)
 }
 
 // startWebLogin launches the harvest in the background and returns the job id.
@@ -116,7 +150,7 @@ func findRunningWebLoginJob(provider string) (string, bool) {
 // that is already in flight in the browser window.
 func (h *RouterAPIHandler) startWebLogin(parent context.Context, provider string, timeout time.Duration) string {
 	return h.startWebLoginJob(parent, provider, timeout, func(ctx context.Context) (webLoginResult, error) {
-		return h.executeWebLogin(ctx, provider, timeout)
+		return runWebLogin(h, ctx, provider, timeout)
 	})
 }
 
@@ -129,6 +163,7 @@ func (h *RouterAPIHandler) startWebLoginJob(parent context.Context, provider str
 		Provider:  provider,
 		State:     "running",
 		StartedAt: time.Now(),
+		Deadline:  time.Now().Add(timeout),
 	}
 	putWebLoginJob(job)
 
@@ -137,6 +172,18 @@ func (h *RouterAPIHandler) startWebLoginJob(parent context.Context, provider str
 
 	go func() {
 		defer cancel()
+		// A panic in the browser layer would otherwise kill the goroutine and
+		// leave the job "running" forever, which blocks every later attempt
+		// with "a window is already open".
+		defer func() {
+			if r := recover(); r != nil {
+				updateWebLoginJob(job.ID, func(j *webLoginJob) {
+					j.State = "error"
+					j.Message = fmt.Sprintf("the browser login crashed: %v", r)
+					j.EndedAt = time.Now()
+				})
+			}
+		}()
 		result, err := run(ctx)
 		if err != nil {
 			updateWebLoginJob(job.ID, func(j *webLoginJob) {

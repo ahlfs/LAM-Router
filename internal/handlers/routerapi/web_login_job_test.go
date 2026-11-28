@@ -192,3 +192,74 @@ func TestWebLoginReusesRunningJobForSameProvider(t *testing.T) {
 		t.Errorf("blocking POST = %d, want 409 (%s)", rec.Code, rec.Body.String())
 	}
 }
+
+// A harvest that hangs past its deadline must not wedge the provider. Before
+// this, the stuck job kept answering "a window is already open" and no browser
+// was ever launched again: clicking the button did nothing at all.
+func TestWebLoginExpiredJobStopsBlocking(t *testing.T) {
+	webLoginJobs.Lock()
+	webLoginJobs.items = map[string]*webLoginJob{}
+	webLoginJobs.Unlock()
+
+	putWebLoginJob(&webLoginJob{
+		ID:        "job-stuck",
+		Provider:  "gemini-web",
+		State:     "running",
+		StartedAt: time.Now().Add(-10 * time.Minute),
+		Deadline:  time.Now().Add(-5 * time.Minute),
+	})
+
+	if id, running := findRunningWebLoginJob("gemini-web"); running {
+		t.Fatalf("an expired job must not count as running (id=%s)", id)
+	}
+	job, ok := getWebLoginJob("job-stuck")
+	if !ok {
+		t.Fatal("expired job should still be readable so the UI can show why it ended")
+	}
+	if job.State != "error" {
+		t.Fatalf("state = %q, want error", job.State)
+	}
+	if job.Message == "" {
+		t.Error("an expired job must explain itself")
+	}
+
+	h := &RouterAPIHandler{}
+	rec := httptest.NewRecorder()
+	h.HandleProviderWebLogin(rec, httptest.NewRequest(http.MethodPost, "/v1/providers/web-login",
+		strings.NewReader(`{"provider":"gemini-web","async":true}`)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202 so a fresh window can open (%s)", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "job-stuck") {
+		t.Error("the expired job must not be reused")
+	}
+}
+
+// A panic inside the browser layer would kill the goroutine and leave the job
+// "running" forever, which is the same wedge by another route.
+func TestWebLoginPanicSettlesJob(t *testing.T) {
+	webLoginJobs.Lock()
+	webLoginJobs.items = map[string]*webLoginJob{}
+	webLoginJobs.Unlock()
+
+	h := &RouterAPIHandler{}
+	id := h.startWebLoginJob(context.Background(), "grok-web", 2*time.Second, func(ctx context.Context) (webLoginResult, error) {
+		panic("browser exploded")
+	})
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		job, ok := getWebLoginJob(id)
+		if ok && job.State != "running" {
+			if job.State != "error" {
+				t.Fatalf("state = %q, want error", job.State)
+			}
+			if !strings.Contains(job.Message, "browser exploded") {
+				t.Errorf("message should carry the panic: %q", job.Message)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("a panicking job stayed running")
+}

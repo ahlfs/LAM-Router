@@ -265,7 +265,7 @@ func (h *RouterAPIHandler) HandleProviderWebLogin(w http.ResponseWriter, r *http
 
 	if body.Async {
 		if jobID, running := findRunningWebLoginJob(provider); running {
-			handlerutil.WriteJSON(w, http.StatusAccepted, map[string]any{
+			reused := map[string]any{
 				"ok":           true,
 				"jobId":        jobID,
 				"provider":     provider,
@@ -275,7 +275,15 @@ func (h *RouterAPIHandler) HandleProviderWebLogin(w http.ResponseWriter, r *http
 				"pollUrl":      "/v1/providers/web-login/job?id=" + jobID,
 				"reused":       true,
 				"message":      "A login window for this provider is already open, so the running job was reused. Starting a second harvest would clear the profile the first one is signing into.",
-			})
+			}
+			// The caller needs the original deadline: a reused job inherits the
+			// first attempt's clock, so the window can close sooner than the
+			// timeout just requested.
+			if job, ok := getWebLoginJob(jobID); ok {
+				reused["startedAt"] = job.StartedAt
+				reused["deadline"] = job.Deadline
+			}
+			handlerutil.WriteJSON(w, http.StatusAccepted, reused)
 			return
 		}
 		jobID := h.startWebLogin(r.Context(), provider, timeout)
