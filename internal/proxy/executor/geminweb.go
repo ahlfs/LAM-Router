@@ -456,34 +456,58 @@ func geminiOpenWithCookie(sess *webdriver.Session, ctx context.Context, cookie s
 	return geminiOpenComposer(sess, ctx)
 }
 
-// geminiSendPrompt types the prompt and submits it, then proves the submit
-// happened.
+// geminiSendPrompt types the prompt and submits it, then proves a turn was
+// created.
 //
-// Pressing Enter on a page that is still booting drops the key: the text stays
-// in the composer, no user turn is created, and the request would wait for a
-// reply that never comes. The leftover text then merges with the next prompt,
-// and the site answers the older instruction — a wrong answer, not an error.
-func geminiSendPrompt(sess *webdriver.Session, ctx context.Context, prompt string) error {
-	// Focus directly instead of clicking. The composer is a contenteditable with
-	// no intrinsic size until it holds text, so a synthesized click has no box to
-	// land on and the caret stays on the body; the prompt would then be typed
-	// into nothing.
-	if err := sess.FocusElement(ctx, geminiWebComposerSelector, 10*time.Second); err != nil {
-		return fmt.Errorf("gemini-web: could not focus the composer: %w", err)
+// Pressing Enter on a page that is still booting drops the key, and switching
+// the model reloads the conversation under the composer. In both cases the text
+// can vanish with no turn behind it: the request then waits for a reply that was
+// never asked for, and a leftover prompt merges into the next one. The proof is
+// the site's own user turn, so the send is retried until one appears.
+func geminiSendPrompt(sess *webdriver.Session, ctx context.Context, prompt string, base geminiReplyState) error {
+	var lastComposer string
+	for attempt := 0; attempt < 2; attempt++ {
+		// Focus directly instead of clicking. The composer is a contenteditable
+		// with no intrinsic size until it holds text, so a synthesized click has
+		// no box to land on and the caret stays on the body.
+		if err := sess.FocusElement(ctx, geminiWebComposerSelector, 10*time.Second); err != nil {
+			return fmt.Errorf("gemini-web: could not focus the composer: %w", err)
+		}
+		if err := geminiClearComposer(sess, ctx); err != nil {
+			return err
+		}
+		// One atomic insertion: a per-key sequence would submit the composer at
+		// the first newline inside the prompt.
+		if err := sess.InsertText(prompt); err != nil {
+			return fmt.Errorf("gemini-web: could not type the prompt: %w", err)
+		}
+		sess.Sleep(ctx, 250*time.Millisecond)
+		if err := sess.PressEnter(); err != nil {
+			return fmt.Errorf("gemini-web: could not submit the prompt: %w", err)
+		}
+		if geminiAwaitTurn(sess, ctx, base, 12*time.Second) {
+			return nil
+		}
+		lastComposer, _ = geminiComposerText(sess, ctx)
 	}
-	if err := geminiClearComposer(sess, ctx); err != nil {
-		return err
+	return fmt.Errorf("gemini-web: the prompt created no turn after two attempts (the composer now holds %d characters) — the page dropped the submit or reloaded under it, so retrying the request is safe", len(lastComposer))
+}
+
+// geminiAwaitTurn reports whether the site recorded a new user turn. A turn is
+// the only proof that the prompt was accepted: an empty composer also happens
+// when the page reloads and throws the text away.
+func geminiAwaitTurn(sess *webdriver.Session, ctx context.Context, base geminiReplyState, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return false
+		}
+		if geminiReadReplyState(sess, ctx).UserCount > base.UserCount {
+			return true
+		}
+		sess.Sleep(ctx, 250*time.Millisecond)
 	}
-	// One atomic insertion: a per-key sequence would submit the composer at the
-	// first newline inside the prompt.
-	if err := sess.InsertText(prompt); err != nil {
-		return fmt.Errorf("gemini-web: could not type the prompt: %w", err)
-	}
-	sess.Sleep(ctx, 300*time.Millisecond)
-	if err := sess.PressEnter(); err != nil {
-		return fmt.Errorf("gemini-web: could not submit the prompt: %w", err)
-	}
-	return geminiConfirmSubmit(sess, ctx)
+	return false
 }
 
 // geminiClearComposer empties the editor and verifies it is empty, so a stale
@@ -515,32 +539,6 @@ func geminiComposerText(sess *webdriver.Session, ctx context.Context) (string, e
 		return "", nil
 	}
 	return *text, nil
-}
-
-// geminiConfirmSubmit waits for the editor to empty, which is what the page does
-// once the turn is accepted, and retries the Enter key once when it does not.
-func geminiConfirmSubmit(sess *webdriver.Session, ctx context.Context) error {
-	for attempt := 0; attempt < 2; attempt++ {
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			text, err := geminiComposerText(sess, ctx)
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(text) == "" {
-				return nil
-			}
-			sess.Sleep(ctx, 300*time.Millisecond)
-		}
-		if err := sess.PressEnter(); err != nil {
-			return fmt.Errorf("gemini-web: could not submit the prompt: %w", err)
-		}
-	}
-	text, _ := geminiComposerText(sess, ctx)
-	return fmt.Errorf("gemini-web: the prompt did not submit — the composer still holds %d characters after two Enter presses. The page dropped the key; retrying the request is safe", len(text))
 }
 
 // geminiReadReplyState samples the assistant bubble.
@@ -748,7 +746,7 @@ func ForwardGeminiWeb(w http.ResponseWriter, req *Request) error {
 		return geminiBadRequest(err.Error())
 	}
 	base := geminiReadReplyState(sess, ctx)
-	if err := geminiSendPrompt(sess, ctx, prompt); err != nil {
+	if err := geminiSendPrompt(sess, ctx, prompt, base); err != nil {
 		return geminiUpstreamFailure(err)
 	}
 
@@ -1049,7 +1047,8 @@ func GenerateGeminiWebImage(ctx context.Context, cookie, prompt, size string) (*
 	if err := geminiOpenWithCookie(sess, ctx, header); err != nil {
 		return nil, err
 	}
-	if err := geminiSendPrompt(sess, ctx, geminiImagePrompt(prompt, size)); err != nil {
+	base := geminiReadReplyState(sess, ctx)
+	if err := geminiSendPrompt(sess, ctx, geminiImagePrompt(prompt, size), base); err != nil {
 		return nil, err
 	}
 
