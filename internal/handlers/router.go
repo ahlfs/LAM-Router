@@ -34,10 +34,17 @@ func SetupV1ProxyRoutes(v1 chi.Router, repo *db.Repo, ts *TokenSaverConfig) {
 	chatH := chat.NewChatHandler(repo, ts)
 	mediaH := media.NewMediaHandler(repo, ts, chatH)
 
-	// Public discovery routes (allowed without API key for dashboard & client model lists)
-	v1.Get("/models", chatH.HandleModels)
-	v1.Get("/models/info", chatH.HandleModelsInfo)
-	v1.Get("/models/{kind}", chatH.HandleModelsByKind)
+	// Model discovery: gated like every other v1 route. A restricted key only
+	// sees the models it may call, so the list cannot be used to enumerate
+	// providers a key is not allowed to reach. The dashboard keeps working through
+	// its admin session cookie, and open-access mode still admits keyless callers.
+	v1.Group(func(r chi.Router) {
+		r.Use(middleware.RequireApiKey(repo))
+
+		r.Get("/models", chatH.HandleModels)
+		r.Get("/models/info", chatH.HandleModelsInfo)
+		r.Get("/models/{kind}", chatH.HandleModelsByKind)
+	})
 
 	// Protected inference routes (require API key)
 	v1.Group(func(r chi.Router) {
@@ -64,13 +71,16 @@ func SetupRoutes(r interface {
 	mediaH := media.NewMediaHandler(repo, ts, chatH)
 	oauthH := oauth.NewOAuthHandler(repo)
 
-	// Chat, Version & Models Domain
+	// Chat, Version & Models Domain. Model listing is gated: the bare paths serve
+	// the same surface as /v1/models, so leaving them open would hand a keyless
+	// caller the full catalog through the root mount instead.
 	r.Get("/version", chatH.HandleVersion)
 	r.Get("/api/version", chatH.HandleVersion)
 	r.Get("/api/version/check", chatH.HandleCheckUpdate)
-	r.Get("/models", chatH.HandleModels)
-	r.Get("/models/info", chatH.HandleModelsInfo)
-	r.Get("/models/{kind}", chatH.HandleModelsByKind)
+	requireModelKey := middleware.RequireApiKey(repo)
+	r.Get("/models", requireModelKey(http.HandlerFunc(chatH.HandleModels)).ServeHTTP)
+	r.Get("/models/info", requireModelKey(http.HandlerFunc(chatH.HandleModelsInfo)).ServeHTTP)
+	r.Get("/models/{kind}", requireModelKey(http.HandlerFunc(chatH.HandleModelsByKind)).ServeHTTP)
 	r.Post("/chat/completions", chatH.HandleChatCompletions)
 	r.Post("/messages", chatH.HandleMessages)
 	r.Post("/messages/count_tokens", chatH.HandleCountTokens)

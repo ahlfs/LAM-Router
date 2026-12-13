@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased]
+
+### Katalog model tidak lagi bisa dienumerasi tanpa kunci
+- **Masalah.** `GET /models`, `/models/info`, `/models/{kind}` dan kembarannya di `/v1` dipasang
+  publik supaya dashboard bisa listing tanpa kunci. Akibatnya kunci ber-scope (mis. hanya
+  `river/deepseek-ai/DeepSeek-V4.1-Flash`) tetap melihat seluruh katalog, termasuk provider yang
+  tidak boleh dipanggilnya. Penyaringan scope hanya aktif kalau kunci tiba di header; kunci di
+  query param, atau tanpa kunci sama sekali, tidak tersaring.
+- **Perbaikan.** Ketiga rute model di kedua mount melewati `RequireApiKey`. Sesi dashboard tetap
+  masuk lewat cookie `lamrouter_admin_session`, dan mode akses terbuka (`require_api_key=false`)
+  tetap melayani pemanggil tanpa kunci. `HandleModelsByKind` hanya menyebut provider yang punya
+  model di dalam scope, dan `HandleModelsInfo` menolak model di luar scope dengan 403
+  `model_not_allowed`, sama seperti jalur inferensi.
+- **Bukti.** Test baru: `TestModelRoutesRefuseKeylessCallers`,
+  `TestModelRoutesAdmitDashboardSession`, `TestModelRoutesStayOpenInOpenAccessMode`,
+  `TestHandleModelsRestrictedKeyFiltersList`,
+  `TestHandleModelsByKindRestrictedKeyFiltersProviders`, `TestHandleModelsInfoEnforcesScope`.
+  Di instance live, kunci ber-scope menerima 401 tanpa header, 2 model saat header dikirim, dan
+  403 saat memanggil model di luar scope.
+
 ## [v2.4.0] — 2026-10-26
 
 ### Neural Pipeline tidak lagi menggambar provider yang belum terkoneksi

@@ -6,7 +6,27 @@ import (
 	"strings"
 
 	"lamrouter/internal/middleware"
+	"lamrouter/internal/models"
 )
+
+// requestScopeKey returns the key the auth middleware authenticated, or the key
+// the caller presented when the route ran in open-access mode without attaching
+// one. A nil result means the request carries no key and is unrestricted.
+func (h *ChatHandler) requestScopeKey(r *http.Request) *models.APIKey {
+	key := middleware.GetAuthenticatedApiKey(r)
+	if key != nil || h.Repo == nil {
+		return key
+	}
+	raw := middleware.ExtractApiKey(r)
+	if raw == "" {
+		return nil
+	}
+	k, err := h.Repo.GetApiKeyByKey(raw)
+	if err != nil {
+		return nil
+	}
+	return k
+}
 
 // ModelScopeDenial reports why a request may not use the resolved model, or ""
 // when the key's scope allows it.

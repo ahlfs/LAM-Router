@@ -16,7 +16,7 @@ import (
 	"lamrouter/internal/handlers/routerapi"
 	"lamrouter/internal/handlerutil"
 	"lamrouter/internal/log"
-	"lamrouter/internal/middleware"
+	"lamrouter/internal/models"
 	"lamrouter/internal/promptinject"
 	"lamrouter/internal/providers"
 	"lamrouter/internal/translator"
@@ -460,20 +460,11 @@ func (h *ChatHandler) HandleModels(w http.ResponseWriter, r *http.Request) {
 		data = []modelObj{}
 	}
 
-	// A restricted key only advertises the models it may actually call. This
-	// route is public (dashboards and clients may list models without a key), so
-	// when the middleware did not authenticate the request we still honour a key
-	// the caller did present — otherwise a restricted client would keep seeing
-	// models that every inference call refuses.
-	key := middleware.GetAuthenticatedApiKey(r)
-	if key == nil {
-		if raw := middleware.ExtractApiKey(r); raw != "" {
-			if k, kerr := h.Repo.GetApiKeyByKey(raw); kerr == nil && k != nil {
-				key = k
-			}
-		}
-	}
-	if key.Restricted() {
+	// A restricted key only advertises the models it may actually call. The
+	// model routes are gated by the auth middleware, and a key can still reach
+	// this handler unattributed in open-access mode, so the presented key is
+	// resolved here too rather than assumed to be in the context.
+	if key := h.requestScopeKey(r); key.Restricted() {
 		allowed := make([]modelObj, 0, len(data))
 		for _, m := range data {
 			if key.ModelAllowed(m.ID) {
@@ -501,6 +492,14 @@ func (h *ChatHandler) HandleModelsInfo(w http.ResponseWriter, r *http.Request) {
 	modelInfo, err := h.resolveModel(modelID)
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusNotFound, fmt.Sprintf("model not found: %s", modelID))
+		return
+	}
+
+	// Describing a model is a read of the same model surface /models lists, so a
+	// restricted key gets the same answer here as an inference call would: denied
+	// unless the model is inside its scope.
+	if msg := h.ModelScopeDenial(r, modelID, modelInfo); msg != "" {
+		handlerutil.WriteJSONErrorCode(w, http.StatusForbidden, "permission_error", "model_not_allowed", msg)
 		return
 	}
 
@@ -606,6 +605,21 @@ func (h *ChatHandler) HandleModelsByKind(w http.ResponseWriter, r *http.Request)
 		})
 	}
 
+	// A kind listing answers "which providers can serve images/tts/stt", which is
+	// the same provider surface the model list exposes. A restricted key sees only
+	// the providers that host at least one model inside its scope.
+	if key := h.requestScopeKey(r); key.Restricted() {
+		allowed := h.allowedKindProviders(key)
+		filtered := make([]map[string]any, 0, len(data))
+		for _, row := range data {
+			pid, _ := row["id"].(string)
+			if allowed[strings.ToLower(pid)] {
+				filtered = append(filtered, row)
+			}
+		}
+		data = filtered
+	}
+
 	if data == nil {
 		data = []map[string]any{}
 	}
@@ -614,6 +628,64 @@ func (h *ChatHandler) HandleModelsByKind(w http.ResponseWriter, r *http.Request)
 		"object": "list",
 		"data":   data,
 	})
+}
+
+// allowedKindProviders returns the provider ids that host at least one model the
+// key may call. Synced provider_models rows, operator-added custom models and the
+// preset seeds all count, because a seed-only model is still callable before the
+// provider has synced its catalog.
+func (h *ChatHandler) allowedKindProviders(key *models.APIKey) map[string]bool {
+	hosts := make(map[string]map[string]bool)
+	add := func(provider, model string) {
+		pid := strings.ToLower(strings.TrimSpace(provider))
+		mid := strings.TrimSpace(model)
+		if pid == "" || mid == "" {
+			return
+		}
+		if hosts[pid] == nil {
+			hosts[pid] = make(map[string]bool)
+		}
+		hosts[pid][mid] = true
+	}
+
+	if h.Repo != nil {
+		if raw := h.Repo.RawDB(); raw != nil {
+			for _, q := range []string{
+				`SELECT DISTINCT provider_id, model_id FROM provider_models WHERE is_active = 1 OR is_active IS NULL`,
+				`SELECT provider_id, model_id FROM custom_models`,
+			} {
+				rows, err := raw.Query(q)
+				if err != nil {
+					continue
+				}
+				for rows.Next() {
+					var pid, mid string
+					if err := rows.Scan(&pid, &mid); err == nil {
+						add(pid, mid)
+					}
+				}
+				rows.Close()
+			}
+		}
+	}
+	for _, seed := range routerapi.KnownCatalogSeeds {
+		for _, m := range seed.Models {
+			if mid, ok := m["id"].(string); ok {
+				add(seed.ID, mid)
+			}
+		}
+	}
+
+	allowed := make(map[string]bool, len(hosts))
+	for pid, mids := range hosts {
+		for mid := range mids {
+			if key.ModelAllowed(mid) || key.ModelAllowed(pid+"/"+mid) {
+				allowed[pid] = true
+				break
+			}
+		}
+	}
+	return allowed
 }
 
 // HandleAudioVoices lists available TTS voices for a provider.
