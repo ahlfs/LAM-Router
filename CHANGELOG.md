@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [v2.5.0] — 2026-12-18
 
 ### Provider uc-web dihapus
 - Kartu "UC Web (uncensored.com)" dihapus dari katalog. Situsnya sudah mati
