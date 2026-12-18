@@ -83,9 +83,6 @@ func RegisterAll() {
 	// Browser-cookie transport: perplexity.ai's internal SSE endpoint. Auth is
 	// the session cookie; tool calls are prompt-emulated only.
 	Register("perplexity-web", func() Executor { return ForwardPerplexityWeb })
-	// Browser-cookie transport: uncensored.com. Generation only, so chat
-	// requests are redirected to the media endpoints instead of forwarded.
-	Register("uc-web", func() Executor { return ForwardUCWeb })
 	// Browser-cookie transport: grok.com's private web API. Auth is the `sso`
 	// session cookie, replies are NDJSON events, and Imagine shares the same
 	// endpoint with a different payload.

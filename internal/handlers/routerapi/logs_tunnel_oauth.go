@@ -553,6 +553,19 @@ func (h *RouterAPIHandler) HandleTunnelInstallStatus(w http.ResponseWriter, r *h
 	})
 }
 
+// Token endpoints are package variables so tests can point them at a stub.
+var (
+	googleOAuthTokenURL = "https://oauth2.googleapis.com/token"
+	claudeOAuthTokenURL = "https://api.anthropic.com/v1/oauth/token"
+	openAIOAuthTokenURL = "https://auth.openai.com/oauth/token"
+)
+
+// scanAfterOAuth runs the post-login model sync. Tests replace it so a fake
+// token never reaches the network.
+var scanAfterOAuth = func(h *RouterAPIHandler, providerID string) {
+	_, _ = h.ScanAndSyncProviderModels(providerID)
+}
+
 // OAuth Handlers
 func (h *RouterAPIHandler) generateOAuthSession(provider string) (authorizeURL, state string, err error) {
 	if provider == "" {
@@ -582,10 +595,21 @@ func (h *RouterAPIHandler) generateOAuthSession(provider string) (authorizeURL, 
 		)
 	case "claude", "anthropic":
 		clientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
-		redirectURI = "http://localhost:1455/auth/claude/callback"
-		scope := "org:create_api_key user:profile user:inference"
+		// The client id is Claude Code's, and Anthropic only accepts its
+		// registered callback (a localhost callback is rejected with
+		// "Redirect URI ... is not supported by client").
+		redirectURI = "https://platform.claude.com/oauth/code/callback"
+		// Same scope set Claude Code itself requests. Asking for only three
+		// scopes got the token granted without user:inference, and every
+		// /v1/messages call was refused with 403 "scope requirement".
+		scope := "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload"
+		// Two authorize hosts exist. platform.claude.com is the Console path:
+		// an api_individual org gets a token with only org:create_api_key,
+		// user:profile, user:file_upload — no user:inference, so /v1/messages
+		// answers 403 "scope requirement". claude.com/cai is the claude.ai
+		// (Claude Pro/Max) path where inference is granted.
 		authorizeURL = fmt.Sprintf(
-			"https://claude.ai/oauth/authorize?response_type=code&client_id=%s&redirect_uri=%s&scope=%s&code_challenge=%s&code_challenge_method=S256&state=%s",
+			"https://claude.com/cai/oauth/authorize?response_type=code&client_id=%s&redirect_uri=%s&scope=%s&code_challenge=%s&code_challenge_method=S256&state=%s&code=true",
 			url.QueryEscape(clientID),
 			url.QueryEscape(redirectURI),
 			url.QueryEscape(scope),
@@ -669,10 +693,20 @@ func (h *RouterAPIHandler) HandleOAuthToken(w http.ResponseWriter, r *http.Reque
 		connName = fmt.Sprintf("%s Token", provider)
 	}
 
-	dataBytes, _ := json.Marshal(map[string]any{
-		"apiKey":       body.AccessToken,
-		"refreshToken": body.RefreshToken,
-	})
+	dataFields := map[string]any{
+		"apiKey": body.AccessToken,
+	}
+	// Claude OAuth tokens must stay in accessToken: apiKey wins in
+	// extractAPIKey, and a stale copy there would mask refreshed tokens.
+	if provider == "claude" || provider == "anthropic" {
+		dataFields = map[string]any{
+			"accessToken": body.AccessToken,
+		}
+	}
+	if body.RefreshToken != "" {
+		dataFields["refreshToken"] = body.RefreshToken
+	}
+	dataBytes, _ := json.Marshal(dataFields)
 
 	_, err := h.db.Exec(
 		`INSERT OR REPLACE INTO providerConnections (id, provider, authType, name, isActive, data, createdAt, updatedAt) VALUES (?, ?, 'oauth', ?, 1, ?, ?, ?)`,
@@ -717,18 +751,33 @@ func (h *RouterAPIHandler) HandleOAuthCallback(w http.ResponseWriter, r *http.Re
 		code = body.Code
 		state = body.State
 		if body.CallbackURL != "" {
-			if u, err := url.Parse(body.CallbackURL); err == nil {
+			pasted := strings.TrimSpace(body.CallbackURL)
+			if u, err := url.Parse(pasted); err == nil && u.RawQuery != "" {
 				if qCode := u.Query().Get("code"); qCode != "" {
 					code = qCode
 				}
 				if qState := u.Query().Get("state"); qState != "" {
 					state = qState
 				}
+			} else if code == "" {
+				// Claude's consent page prints just the code ("code#state"),
+				// not a redirect URL. The dashboard has one paste box, so accept
+				// the bare code there too; the # split below takes its state.
+				code = pasted
 			}
 		}
 	} else {
 		code = r.URL.Query().Get("code")
 		state = r.URL.Query().Get("state")
+	}
+
+	// Claude shows the authorization code as "code#state" when the browser
+	// cannot reach the localhost callback, so the paste carries its own state.
+	if i := strings.Index(code, "#"); i >= 0 {
+		if embedded := code[i+1:]; embedded != "" {
+			state = embedded
+		}
+		code = code[:i]
 	}
 
 	if code == "" || state == "" {
@@ -764,12 +813,12 @@ func (h *RouterAPIHandler) HandleOAuthCallback(w http.ResponseWriter, r *http.Re
 	var clientSecret string
 	switch session.Provider {
 	case "antigravity":
-		tokenURL = "https://oauth2.googleapis.com/token"
+		tokenURL = googleOAuthTokenURL
 		clientSecret = GoogleOAuthClientSecret
 	case "claude", "anthropic":
-		tokenURL = "https://api.anthropic.com/v1/oauth/token"
+		tokenURL = claudeOAuthTokenURL
 	default:
-		tokenURL = "https://auth.openai.com/oauth/token"
+		tokenURL = openAIOAuthTokenURL
 	}
 
 	form := url.Values{}
@@ -778,6 +827,9 @@ func (h *RouterAPIHandler) HandleOAuthCallback(w http.ResponseWriter, r *http.Re
 	form.Set("code", code)
 	form.Set("code_verifier", session.CodeVerifier)
 	form.Set("redirect_uri", session.RedirectURI)
+	// Anthropic rejects the exchange with "Invalid request format" when state
+	// is missing, even though PKCE already binds the code to this session.
+	form.Set("state", state)
 	if clientSecret != "" {
 		form.Set("client_secret", clientSecret)
 	}
@@ -821,6 +873,7 @@ func (h *RouterAPIHandler) HandleOAuthCallback(w http.ResponseWriter, r *http.Re
 		RefreshToken string `json:"refresh_token"`
 		ExpiresIn    int    `json:"expires_in"`
 		IDToken      string `json:"id_token"`
+		Scope        string `json:"scope"`
 	}
 	_ = json.Unmarshal(bodyBytes, &tokenData)
 
@@ -858,10 +911,24 @@ func (h *RouterAPIHandler) HandleOAuthCallback(w http.ResponseWriter, r *http.Re
 		}
 	}
 
-	connData, _ := json.Marshal(map[string]any{
-		"apiKey":       tokenData.AccessToken,
-		"refreshToken": tokenData.RefreshToken,
-	})
+	connFields := map[string]any{
+		"accessToken": tokenData.AccessToken,
+	}
+	if tokenData.RefreshToken != "" {
+		connFields["refreshToken"] = tokenData.RefreshToken
+	}
+	if tokenData.ExpiresIn > 0 {
+		connFields["expiresAt"] = time.Now().Add(time.Duration(tokenData.ExpiresIn) * time.Second).Format(time.RFC3339)
+	}
+	if tokenData.Scope != "" {
+		connFields["scope"] = tokenData.Scope
+	}
+	// Claude OAuth tokens live in accessToken only: extractAPIKey prefers
+	// apiKey, so a copy there would mask every refreshed token.
+	if session.Provider != "claude" && session.Provider != "anthropic" {
+		connFields["apiKey"] = tokenData.AccessToken
+	}
+	connData, _ := json.Marshal(connFields)
 
 	_, _ = h.db.Exec(
 		`INSERT OR REPLACE INTO providerConnections (id, provider, authType, name, isActive, data, createdAt, updatedAt) VALUES (?, ?, 'oauth', ?, 1, ?, ?, ?)`,
@@ -874,9 +941,7 @@ func (h *RouterAPIHandler) HandleOAuthCallback(w http.ResponseWriter, r *http.Re
 	)
 
 	// Trigger async dynamic model scanning for newly connected OAuth provider
-	go func(pid string) {
-		_, _ = h.ScanAndSyncProviderModels(pid)
-	}(session.Provider)
+	go scanAfterOAuth(h, session.Provider)
 
 	if r.Method == http.MethodPost {
 		handlerutil.WriteJSON(w, http.StatusOK, map[string]any{

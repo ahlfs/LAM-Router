@@ -21,10 +21,16 @@ func RegisterAll() {
 	}
 }
 
-// BuildConnectionUpdate builds a DB update map from a refresh result.
+// BuildConnectionUpdate builds a DB update map from a refresh result. A rotated
+// refresh token is stored too: Anthropic invalidates the old one, so dropping
+// it would break the next refresh.
 func BuildConnectionUpdate(result *TokenResult) map[string]interface{} {
-	return map[string]interface{}{
+	update := map[string]interface{}{
 		"accessToken": result.AccessToken,
 		"expiresAt":   time.Now().Add(time.Duration(result.ExpiresIn) * time.Second).Format(time.RFC3339),
 	}
+	if result.RefreshToken != "" {
+		update["refreshToken"] = result.RefreshToken
+	}
+	return update
 }

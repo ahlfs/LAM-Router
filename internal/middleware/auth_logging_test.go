@@ -155,7 +155,9 @@ INSERT INTO api_keys (id, key, name, enabled, created_at) VALUES ('key_paused', 
 	handler := RequireApiKey(repo)(next)
 
 	call := func(key string) int {
-		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		// An inference path, not the catalog: catalog refusals are deliberately
+		// kept out of the audit log, so this test needs the path that is tracked.
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 		req.Header.Set("Authorization", "Bearer "+key)
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
@@ -224,5 +226,84 @@ func TestUnknownKeyFingerprint(t *testing.T) {
 	}
 	if unknownKeyFingerprint("") != "none" {
 		t.Fatal("a request with no key must be logged as none")
+	}
+}
+
+// The model catalog is polled by dashboards, IDE plugins and health checks that
+// carry no key. Those refusals are still 401, but they must not become audit
+// rows: they said nothing about real traffic and buried the refusals that did.
+func TestRequireApiKey_SkipsAuditRowForModelCatalog(t *testing.T) {
+	conn := authLogDB(t)
+	handler := RequireApiKey(db.NewRepo(conn))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for _, path := range []string{
+		"/v1/models",
+		"/v1/models/",
+		"/v1/models/info?id=kiro/claude-sonnet-4.6",
+		"/v1/models/image",
+		"/models",
+		"/models/image",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: expected 401, got %d", path, rr.Code)
+		}
+	}
+
+	var count int
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM request_logs`).Scan(&count); err != nil {
+		t.Fatalf("count audit rows: %v", err)
+	}
+	if count != 0 {
+		dumpRows(t, conn)
+		t.Fatalf("model catalog refusals must not be tracked, got %d rows", count)
+	}
+}
+
+// Skipping the catalog must not silence the audit trail for real traffic: a
+// keyless inference call is exactly the event the log exists for.
+func TestRequireApiKey_StillAuditsNonCatalogRefusals(t *testing.T) {
+	conn := authLogDB(t)
+	handler := RequireApiKey(db.NewRepo(conn))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rr.Code)
+	}
+
+	var count int
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM request_logs`).Scan(&count); err != nil {
+		t.Fatalf("count audit rows: %v", err)
+	}
+	if count != 1 {
+		dumpRows(t, conn)
+		t.Fatalf("a refused inference call must still be tracked, got %d rows", count)
+	}
+}
+
+// A path that merely starts with the same letters is a different endpoint.
+func TestModelCatalogPath(t *testing.T) {
+	tracked := []string{"/v1/chat/completions", "/v1/modelsx", "/models-extra", "/api/models", "/"}
+	for _, path := range tracked {
+		if modelCatalogPath(path) {
+			t.Errorf("%s must not count as the model catalog", path)
+		}
+	}
+
+	catalog := []string{"/models", "/v1/models", "/v1/models/info", "/v1/models/image", "/models/info"}
+	for _, path := range catalog {
+		if !modelCatalogPath(path) {
+			t.Errorf("%s must count as the model catalog", path)
+		}
 	}
 }

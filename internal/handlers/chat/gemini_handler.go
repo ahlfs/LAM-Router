@@ -294,7 +294,15 @@ func (h *ChatHandler) forceRefreshOAuthToken(connectionID string) (string, strin
 				existing = make(map[string]interface{})
 			}
 			existing["accessToken"] = result.AccessToken
-			existing["apiKey"] = result.AccessToken
+			// Only keep an apiKey copy in sync when the connection already had
+			// one: adding it to a Claude OAuth connection would make
+			// extractAPIKey prefer a value the refresh path never updates.
+			if _, hasAPIKey := existing["apiKey"]; hasAPIKey {
+				existing["apiKey"] = result.AccessToken
+			}
+			if result.RefreshToken != "" {
+				existing["refreshToken"] = result.RefreshToken
+			}
 			if result.ProjectID != "" {
 				existing["projectId"] = result.ProjectID
 			}

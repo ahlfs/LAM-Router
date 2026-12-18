@@ -187,7 +187,17 @@ func (h *ChatHandler) tryForwardWithConnection(
 		}
 	}
 
-	pipedBody, compressionSaved := h.applyTokenSavers(body)
+	bodyForUpstream := body
+	if (provider == "claude" || provider == "anthropic") && isAnthropicOAuthToken(apiKey) {
+		// Anthropic's newest models are gated on the Claude Code identity block
+		// for OAuth tokens; without it the API answers 429 "Error".
+		if withIdentity, idErr := translator.EnsureClaudeCodeIdentity(bodyForUpstream); idErr != nil {
+			log.Warn("chat", "claude identity block not applied", "error", idErr)
+		} else {
+			bodyForUpstream = withIdentity
+		}
+	}
+	pipedBody, compressionSaved := h.applyTokenSavers(bodyForUpstream)
 	start := time.Now()
 	metrics := &streamMetrics{}
 	var fwdErr error

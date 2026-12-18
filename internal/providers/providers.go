@@ -405,55 +405,55 @@ var KnownProviders = map[string]ProviderConfig{
 		AuthScheme: "bearer",
 	},
 	"kiro": {
-			BaseURL:    "https://runtime.us-east-1.kiro.dev/generateAssistantResponse",
-			AuthHeader: "Authorization",
-			AuthScheme: "bearer",
-		},
-		"elevenlabs": {
-			BaseURL:    "https://api.elevenlabs.io",
-			AuthHeader: "xi-api-key",
-			AuthScheme: "raw",
-			TTSURL:     "https://api.elevenlabs.io/v1/text-to-speech",
-			VoicesURL:  "https://api.elevenlabs.io/v1/voices",
-		},
-		"deepgram": {
-			BaseURL:    "https://api.deepgram.com",
-			AuthHeader: "token",
-			AuthScheme: "raw",
-			STTURL:     "https://api.deepgram.com/v1/listen",
-		},
-		"assemblyai": {
-			BaseURL:    "https://api.assemblyai.com",
-			AuthHeader: "Authorization",
-			AuthScheme: "raw",
-			STTURL:     "https://api.assemblyai.com/v2/transcript",
-		},
-		"stability-ai": {
-			BaseURL:    "https://api.stability.ai",
-			AuthHeader: "Authorization",
-			AuthScheme: "bearer",
-			ImageURL:   "https://api.stability.ai/v2beta/stable-image/generate",
-		},
-		"black-forest-labs": {
-			BaseURL:    "https://api.bfl.ai",
-			AuthHeader: "Authorization",
-			AuthScheme: "bearer",
-			ImageURL:   "https://api.bfl.ai/v1",
-		},
-		"fal-ai": {
-			BaseURL:    "https://queue.fal.run",
-			AuthHeader: "Authorization",
-			AuthScheme: "bearer",
-			ImageURL:   "https://queue.fal.run",
-		},
-		"recraft": {
-			BaseURL:       "https://external.api.recraft.ai",
-			AuthHeader:    "Authorization",
-			AuthScheme:    "bearer",
-			DefaultAPIKey: "public",
-			ImageURL:      "https://external.api.recraft.ai/v1/images/generations",
-		},
-		"azure": {
+		BaseURL:    "https://runtime.us-east-1.kiro.dev/generateAssistantResponse",
+		AuthHeader: "Authorization",
+		AuthScheme: "bearer",
+	},
+	"elevenlabs": {
+		BaseURL:    "https://api.elevenlabs.io",
+		AuthHeader: "xi-api-key",
+		AuthScheme: "raw",
+		TTSURL:     "https://api.elevenlabs.io/v1/text-to-speech",
+		VoicesURL:  "https://api.elevenlabs.io/v1/voices",
+	},
+	"deepgram": {
+		BaseURL:    "https://api.deepgram.com",
+		AuthHeader: "token",
+		AuthScheme: "raw",
+		STTURL:     "https://api.deepgram.com/v1/listen",
+	},
+	"assemblyai": {
+		BaseURL:    "https://api.assemblyai.com",
+		AuthHeader: "Authorization",
+		AuthScheme: "raw",
+		STTURL:     "https://api.assemblyai.com/v2/transcript",
+	},
+	"stability-ai": {
+		BaseURL:    "https://api.stability.ai",
+		AuthHeader: "Authorization",
+		AuthScheme: "bearer",
+		ImageURL:   "https://api.stability.ai/v2beta/stable-image/generate",
+	},
+	"black-forest-labs": {
+		BaseURL:    "https://api.bfl.ai",
+		AuthHeader: "Authorization",
+		AuthScheme: "bearer",
+		ImageURL:   "https://api.bfl.ai/v1",
+	},
+	"fal-ai": {
+		BaseURL:    "https://queue.fal.run",
+		AuthHeader: "Authorization",
+		AuthScheme: "bearer",
+		ImageURL:   "https://queue.fal.run",
+	},
+	"recraft": {
+		BaseURL:       "https://external.api.recraft.ai",
+		AuthHeader:    "Authorization",
+		AuthScheme:    "bearer",
+		DefaultAPIKey: "public",
+		ImageURL:      "https://external.api.recraft.ai/v1/images/generations",
+	},
+	"azure": {
 		BaseURL:    "",
 		AuthHeader: "api-key",
 		AuthScheme: "raw",
@@ -580,42 +580,42 @@ var KnownProviders = map[string]ProviderConfig{
 		AuthHeader: "Cookie",
 		AuthScheme: "raw",
 	},
-	
+
 	"sdwebui": {
-		BaseURL:    "http://localhost:7860/sdapi/v1/txt2img",
-		NoAuth:     true,
-		ImageURL:   "http://localhost:7860/sdapi/v1/txt2img",
+		BaseURL:  "http://localhost:7860/sdapi/v1/txt2img",
+		NoAuth:   true,
+		ImageURL: "http://localhost:7860/sdapi/v1/txt2img",
 	},
 	"searxng": {
-		BaseURL:    "http://localhost:4000/search",
-		NoAuth:     true,
+		BaseURL: "http://localhost:4000/search",
+		NoAuth:  true,
 	},
 	"comfyui": {
-		BaseURL:    "http://localhost:8188",
-		NoAuth:     true,
-		ImageURL:   "http://localhost:8188",
+		BaseURL:  "http://localhost:8188",
+		NoAuth:   true,
+		ImageURL: "http://localhost:8188",
 	},
 	"tortoise": {
-		BaseURL:    "http://localhost:5000/api/tts",
-		NoAuth:     true,
-		TTSURL:     "http://localhost:5000/api/tts",
+		BaseURL: "http://localhost:5000/api/tts",
+		NoAuth:  true,
+		TTSURL:  "http://localhost:5000/api/tts",
 	},
 	"coqui": {
-		BaseURL:    "http://localhost:5002/api/tts",
-		NoAuth:     true,
-		TTSURL:     "http://localhost:5002/api/tts",
+		BaseURL: "http://localhost:5002/api/tts",
+		NoAuth:  true,
+		TTSURL:  "http://localhost:5002/api/tts",
 	},
 	"edge-tts": {
-		BaseURL:    "",
-		NoAuth:     true,
+		BaseURL: "",
+		NoAuth:  true,
 	},
 	"google-tts": {
-		BaseURL:    "",
-		NoAuth:     true,
+		BaseURL: "",
+		NoAuth:  true,
 	},
 	"local-device": {
-		BaseURL:    "",
-		NoAuth:     true,
+		BaseURL: "",
+		NoAuth:  true,
 	},
 	"topaz": {
 		BaseURL:    "https://api.topaz.sh",
@@ -744,4 +744,36 @@ var RetryableStatusCodes = map[int]bool{
 	http.StatusBadGateway:         true, // 502
 	http.StatusServiceUnavailable: true, // 503
 	http.StatusGatewayTimeout:     true, // 504
+}
+
+// ClaudeCLIVersion is the claude-cli version the gateway presents on Claude
+// OAuth requests. Bump it when the installed Claude Code CLI is upgraded: the
+// OAuth flow expects the claude-cli identity, not a generic HTTP client.
+const ClaudeCLIVersion = "2.1.352"
+
+// ClaudeOAuthBetaFlag is the anthropic-beta flag a Claude OAuth access token
+// (sk-ant-oat...) needs on /v1/messages. API keys do not take it.
+const ClaudeOAuthBetaFlag = "oauth-2025-04-20"
+
+// ClaudeCLIBetaFlags are the beta flags the current claude-cli sends on every
+// /v1/messages call. context-management is required once Claude Code puts a
+// context_management block in the request.
+const ClaudeCLIBetaFlags = "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,per-turn-control-2026-07-01,mid-conversation-tool-changes-2026-07-01,inline-tools-2026-09-15,advisor-tool-2026-03-01,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,effort-2025-11-24,extended-cache-ttl-2025-04-11"
+
+// MergeAnthropicBeta joins comma-separated anthropic-beta flag lists into one,
+// keeping the original order and dropping blanks and duplicates.
+func MergeAnthropicBeta(existing, extra string) string {
+	seen := map[string]bool{}
+	flags := make([]string, 0, 4)
+	for _, list := range []string{existing, extra} {
+		for _, part := range strings.Split(list, ",") {
+			flag := strings.TrimSpace(part)
+			if flag == "" || seen[flag] {
+				continue
+			}
+			seen[flag] = true
+			flags = append(flags, flag)
+		}
+	}
+	return strings.Join(flags, ",")
 }

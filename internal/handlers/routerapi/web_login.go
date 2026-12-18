@@ -51,19 +51,6 @@ var webLoginProviders = map[string]struct {
 			return executor.ProbePerplexityWeb(ctx, nil, credential)
 		},
 	},
-	"uc-web": {
-		Name:         webcookie.UCWebLogin.Name,
-		LoginURL:     webcookie.UCWebLogin.LoginURL,
-		Instructions: webcookie.UCWebLogin.Instructions,
-		Harvest: func(ctx context.Context, timeout time.Duration) (string, error) {
-			return webcookie.HarvestCookie(ctx, webcookie.UCWebLogin, timeout)
-		},
-		// Minting a Clerk session costs nothing and spends no generation
-		// quota, so the credential is proven before it is stored.
-		Verify: func(ctx context.Context, credential string) error {
-			return executor.ProbeUCWeb(ctx, nil, credential)
-		},
-	},
 	"grok-web": {
 		Name:         webcookie.GrokWebLogin.Name,
 		LoginURL:     webcookie.GrokWebLogin.LoginURL,

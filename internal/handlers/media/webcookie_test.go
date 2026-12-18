@@ -14,7 +14,6 @@ func TestWebCookieMediaProviderRouting(t *testing.T) {
 		provider string
 		want     string
 	}{
-		{"uc-web", "uc-web"},
 		{"perplexity-web", ""}, // chat only: media must keep falling through
 		{"openai", ""},
 		{"deepseek-web", ""},

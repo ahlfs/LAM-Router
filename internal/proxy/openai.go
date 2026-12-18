@@ -29,14 +29,22 @@ func ForwardOpenAI(ctx context.Context, client *http.Client, cfg *providers.Prov
 	if isStream {
 		headers["Accept"] = "text/event-stream"
 	}
+	// Normalise the path without touching a query string such as "?beta=true":
+	// Claude OAuth endpoints carry one, and appending a path after it would
+	// produce "…/messages?beta=true/v1/chat/completions".
 	url := cfg.BaseURL
-	if !strings.HasSuffix(url, "/chat/completions") && !strings.HasSuffix(url, "/messages") && !strings.HasSuffix(url, "/responses") && !strings.HasSuffix(url, "/embeddings") && !strings.HasSuffix(url, "/images/generations") {
-		if strings.HasSuffix(url, "/v1") || strings.HasSuffix(url, "/v1/") {
-			url = strings.TrimRight(url, "/") + "/chat/completions"
-		} else if !strings.Contains(url, "/chat") {
-			url = strings.TrimRight(url, "/") + "/v1/chat/completions"
+	path, query := url, ""
+	if i := strings.Index(url, "?"); i >= 0 {
+		path, query = url[:i], url[i:]
+	}
+	if !strings.HasSuffix(path, "/chat/completions") && !strings.HasSuffix(path, "/messages") && !strings.HasSuffix(path, "/responses") && !strings.HasSuffix(path, "/embeddings") && !strings.HasSuffix(path, "/images/generations") {
+		if strings.HasSuffix(path, "/v1") || strings.HasSuffix(path, "/v1/") {
+			path = strings.TrimRight(path, "/") + "/chat/completions"
+		} else if !strings.Contains(path, "/chat") {
+			path = strings.TrimRight(path, "/") + "/v1/chat/completions"
 		}
 	}
+	url = path + query
 
 	resp, err := DoRequest(ctx, client, "POST", url, headers, body)
 	if err != nil {

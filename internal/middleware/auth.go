@@ -70,6 +70,30 @@ func logAuthError(repo *db.Repo, apiKeyID, apiKeyName, errMsg string, statusCode
 	`, reqLogID, apiKeyID, apiKeyName, statusCode, nowMillis, errMsg)
 }
 
+// modelCatalogPath reports whether the request targets the read-only model
+// catalog. Those paths are polled by health checks, IDE plugins and dashboards
+// that carry no key, so recording every probe as an auth failure buries real
+// refusals under catalog noise. The refusal still returns 401 and the
+// structured request log still shows it; only the audit row is skipped.
+func modelCatalogPath(path string) bool {
+	trimmed := strings.TrimRight(path, "/")
+	for _, prefix := range []string{"/models", "/v1/models"} {
+		if trimmed == prefix || strings.HasPrefix(trimmed, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// logAuthRefusal writes the audit row for a refused request unless the request
+// only asked for the model catalog.
+func logAuthRefusal(repo *db.Repo, r *http.Request, apiKeyID, apiKeyName, errMsg string, statusCode int) {
+	if modelCatalogPath(r.URL.Path) {
+		return
+	}
+	logAuthError(repo, apiKeyID, apiKeyName, errMsg, statusCode)
+}
+
 // ContextKey is a custom type for context keys to avoid collisions.
 type ContextKey string
 
@@ -114,7 +138,7 @@ func RequireApiKey(repo *db.Repo) func(http.Handler) http.Handler {
 
 			apiKeyString := ExtractApiKey(r)
 			if apiKeyString == "" {
-				logAuthError(repo, "none", "", "Authentication required", http.StatusUnauthorized)
+				logAuthRefusal(repo, r, "none", "", "Authentication required", http.StatusUnauthorized)
 				handlerutil.WriteJSONError(w, http.StatusUnauthorized, "Authentication required. Provide an API key via Authorization: Bearer <key> or X-API-Key header.")
 				return
 			}
@@ -123,18 +147,18 @@ func RequireApiKey(repo *db.Repo) func(http.Handler) http.Handler {
 			apiKeyObj, err := repo.GetApiKeyByKey(apiKeyString)
 			if err != nil {
 				log.Error("auth", "DB lookup error", "error", err)
-				logAuthError(repo, unknownKeyFingerprint(apiKeyString), "", "DB lookup error: "+err.Error(), http.StatusInternalServerError)
+				logAuthRefusal(repo, r, unknownKeyFingerprint(apiKeyString), "", "DB lookup error: "+err.Error(), http.StatusInternalServerError)
 				handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Internal server error")
 				return
 			}
 			if apiKeyObj == nil {
-				logAuthError(repo, unknownKeyFingerprint(apiKeyString), "", "Invalid API key", http.StatusUnauthorized)
+				logAuthRefusal(repo, r, unknownKeyFingerprint(apiKeyString), "", "Invalid API key", http.StatusUnauthorized)
 				handlerutil.WriteJSONError(w, http.StatusUnauthorized, "Invalid API key.")
 				return
 			}
 
 			if apiKeyObj.IsActive != 1 {
-				logAuthError(repo, apiKeyObj.ID, apiKeyDisplayName(apiKeyObj), "Invalid or inactive API key", http.StatusUnauthorized)
+				logAuthRefusal(repo, r, apiKeyObj.ID, apiKeyDisplayName(apiKeyObj), "Invalid or inactive API key", http.StatusUnauthorized)
 				handlerutil.WriteJSONError(w, http.StatusUnauthorized, "Invalid or inactive API key.")
 				return
 			}
@@ -142,7 +166,7 @@ func RequireApiKey(repo *db.Repo) func(http.Handler) http.Handler {
 			// Check token quota limit
 			if apiKeyObj.QuotaLimit > 0 && apiKeyObj.UsageTokens >= apiKeyObj.QuotaLimit {
 				log.Warn("auth", "token quota limit exceeded", "key", apiKeyObj.ID, "usage", apiKeyObj.UsageTokens, "limit", apiKeyObj.QuotaLimit)
-				logAuthError(repo, apiKeyObj.ID, apiKeyDisplayName(apiKeyObj), "Token quota limit exceeded", http.StatusTooManyRequests)
+				logAuthRefusal(repo, r, apiKeyObj.ID, apiKeyDisplayName(apiKeyObj), "Token quota limit exceeded", http.StatusTooManyRequests)
 				handlerutil.WriteJSONError(w, http.StatusTooManyRequests, "Token quota limit exceeded. Please top up or increase the quota limit for this API key.")
 				return
 			}
@@ -150,7 +174,7 @@ func RequireApiKey(repo *db.Repo) func(http.Handler) http.Handler {
 			// Check credit cost limit
 			if apiKeyObj.CreditLimit > 0 && apiKeyObj.UsageCost >= apiKeyObj.CreditLimit {
 				log.Warn("auth", "credit limit exceeded", "key", apiKeyObj.ID, "cost", apiKeyObj.UsageCost, "limit", apiKeyObj.CreditLimit)
-				logAuthError(repo, apiKeyObj.ID, apiKeyDisplayName(apiKeyObj), "Credit limit exceeded", http.StatusTooManyRequests)
+				logAuthRefusal(repo, r, apiKeyObj.ID, apiKeyDisplayName(apiKeyObj), "Credit limit exceeded", http.StatusTooManyRequests)
 				handlerutil.WriteJSONError(w, http.StatusTooManyRequests, "Credit limit exceeded. Please add credit to continue using this API key.")
 				return
 			}

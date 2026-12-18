@@ -51,11 +51,6 @@ var portedProviderConfigs = map[string]ProviderConfig{
 		AuthHeader: "Cookie",
 		AuthScheme: "raw",
 	},
-	"uc-web": {
-		BaseURL:    "https://internal.chatuncensored.ai",
-		AuthHeader: "Cookie",
-		AuthScheme: "raw",
-	},
 	// Browser-driven transports. The BaseURL is the page the executor opens,
 	// not an API endpoint; ForwardGrokWeb/ForwardGeminiWeb do their own
 	// navigation, so this value only documents the target for the dashboard.
@@ -172,7 +167,6 @@ var portedProviderAliases = map[string]string{
 	"ocz":        "opencode-zen",
 	"b-ai":       "bai",
 	"pw":         "perplexity-web",
-	"uc":         "uc-web",
 }
 
 func init() {

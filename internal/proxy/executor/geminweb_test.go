@@ -675,7 +675,7 @@ func TestProfileIsCredentialOnlyForBrowserProfileTransports(t *testing.T) {
 	if !ProfileIsCredential("gemini-web") {
 		t.Error("gemini-web signs in through the browser profile, so an empty credential must not skip it")
 	}
-	for _, p := range []string{"deepseek-web", "grok-web", "perplexity-web", "uc-web", "muse-web", "river", ""} {
+	for _, p := range []string{"deepseek-web", "grok-web", "perplexity-web", "muse-web", "river", ""} {
 		if ProfileIsCredential(p) {
 			t.Errorf("%q does not run on the shared profile, so it still needs a credential", p)
 		}

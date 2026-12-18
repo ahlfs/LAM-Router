@@ -2,9 +2,9 @@ package media
 
 // Media dispatch for browser-cookie providers.
 //
-// These providers do not speak the OpenAI media shapes: uncensored.com takes a
-// prompt plus its own options, answers with a result URL, and only serves the
-// bytes once the job finishes. Relaying the client's body to BaseURL+path (what
+// These providers do not speak the OpenAI media shapes: each takes a prompt
+// plus its own options, answers with a result URL, and only serves the bytes
+// once the job finishes. Relaying the client's body to BaseURL+path (what
 // forwardMediaRequest does for ordinary providers) cannot work, so the handler
 // hands the request to the provider's own generator and re-shapes the result
 // into the OpenAI envelope the caller expects.
@@ -29,8 +29,6 @@ func webCookieMediaProvider(info *shared.ModelInfo) string {
 		return ""
 	}
 	switch info.Provider {
-	case "uc-web":
-		return "uc-web"
 	case "grok-web":
 		return "grok-web"
 	case "gemini-web":
@@ -55,20 +53,6 @@ func (h *MediaHandler) generateWebCookieMedia(provider string, r *http.Request, 
 	prompt, kind, size, model string, duration int, resolution string, images []string) (*webCookieMediaResult, error) {
 	client := h.ChatH.GetClientForConnection(connData)
 	switch provider {
-	case "uc-web":
-		res, err := executor.GenerateUCWebMedia(r.Context(), client, credential, executor.UCMediaRequest{
-			Prompt:     prompt,
-			Kind:       kind,
-			Size:       size,
-			Model:      model,
-			Duration:   duration,
-			Resolution: resolution,
-			Images:     images,
-		})
-		if err != nil {
-			return nil, err
-		}
-		return &webCookieMediaResult{Bytes: res.Bytes, Mime: res.Mime}, nil
 	case "grok-web":
 		res, err := executor.GenerateGrokWebMedia(r.Context(), client, credential, executor.GrokMediaRequest{
 			Prompt:   prompt,

@@ -31,34 +31,6 @@ var PerplexityLogin = LoginSpec{
 	Instructions: "Sign in to perplexity.ai in the browser window that just opened. The window closes by itself once the router reads your session cookie.",
 }
 
-// UCWebLogin is the uncensored.com (Clerk) session. The durable __client cookie
-// alone is not proof of a login: Clerk hands every anonymous visitor one, so the
-// capture also requires __client_uat to carry a real timestamp.
-var UCWebLogin = LoginSpec{
-	Provider:   "uc-web",
-	Name:       "UC Web",
-	LoginURL:   "https://uncensored.com/",
-	CookieName: ".uncensored.com",
-	Mode:       CookieHeader,
-	Sources: []TokenSource{
-		{
-			Kind:     SourceCookie,
-			Name:     "__client",
-			Validate: func(v string) bool { return len(strings.TrimSpace(v)) >= 20 },
-		},
-		{
-			Kind: SourceCookie,
-			Name: "__client_uat",
-			// Clerk writes "0" for visitors who are not signed in.
-			Validate: func(v string) bool { return strings.TrimSpace(v) != "0" && strings.TrimSpace(v) != "" },
-		},
-	},
-	// cf_clearance keeps the browser-jar session usable from the router's own
-	// HTTP client while Cloudflare still recognises the profile.
-	KeepCookies:  []string{"__session", "cf_clearance", "__cf_bm"},
-	Instructions: "Sign in to uncensored.com in the browser window that just opened. The window closes by itself once the router reads your session cookies.",
-}
-
 // GrokWebLogin is the grok.com (X) session. The `sso` cookie is the credential;
 // `sso-rw` and the Cloudflare pair ride along in the harvested header because
 // grok.com's anti-bot rejects an sso sent without sso-rw, and the Imagine
@@ -187,7 +159,6 @@ var MuseWebLogin = LoginSpec{
 // LoginSpecs is the lookup table used by the web-login endpoint.
 var LoginSpecs = map[string]LoginSpec{
 	PerplexityLogin.Provider: PerplexityLogin,
-	UCWebLogin.Provider:      UCWebLogin,
 	GrokWebLogin.Provider:    GrokWebLogin,
 	GeminiWebLogin.Provider:  GeminiWebLogin,
 	MuseWebLogin.Provider:    MuseWebLogin,

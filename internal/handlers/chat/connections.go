@@ -187,6 +187,11 @@ func (h *ChatHandler) getProviderConfig(provider string, connData *ConnectionDat
 		return nil, fmt.Errorf("provider %q has no baseUrl in connection data and is not in KnownProviders", provider)
 	}
 
+	// A Claude connection holding an OAuth access token speaks a different
+	// dialect than one holding an API key. Applied before the relay rewrite so
+	// the rewritten URL keeps the beta suffix.
+	applyClaudeOAuthConfig(provider, connData, baseCfg)
+
 	// Check if this connection uses an Edge Relay Proxy Pool (Vercel, Cloudflare, Deno)
 	if connData != nil {
 		var relayURL string
@@ -230,6 +235,66 @@ func extractAPIKey(connData *ConnectionData) string {
 		return connData.APIKey
 	}
 	return connData.AccessToken
+}
+
+// isAnthropicOAuthToken reports whether token is a Claude OAuth access token.
+// Anthropic issues OAuth tokens with the sk-ant-oat prefix; API keys use
+// sk-ant-api, and the two are not interchangeable.
+func isAnthropicOAuthToken(token string) bool {
+	return strings.HasPrefix(token, "sk-ant-oat")
+}
+
+// applyClaudeOAuthConfig rewires the Claude transport when the connection holds
+// an OAuth access token. Anthropic accepts those only as Authorization: Bearer
+// with the oauth beta flag; API keys keep x-api-key. The claude-cli identity
+// and ?beta=true are what the OAuth flow expects to see.
+func applyClaudeOAuthConfig(provider string, connData *ConnectionData, cfg *providers.ProviderConfig) {
+	if cfg == nil || (provider != "claude" && provider != "anthropic") {
+		return
+	}
+
+	token := ""
+	if connData != nil {
+		token = connData.AccessToken
+		if isAnthropicOAuthToken(connData.APIKey) {
+			token = connData.APIKey
+		}
+	}
+	if !isAnthropicOAuthToken(token) {
+		return
+	}
+
+	cfg.AuthHeader = constants.HeaderAuthorization
+	cfg.AuthScheme = constants.AuthSchemeBearer
+
+	// Copy the map: the cloned provider config still shares StaticHeaders with
+	// the global registry and must not mutate it.
+	headers := make(map[string]string, len(cfg.StaticHeaders)+3)
+	for k, v := range cfg.StaticHeaders {
+		headers[k] = v
+	}
+	headers["Anthropic-Beta"] = providers.MergeAnthropicBeta(headers["Anthropic-Beta"], providers.ClaudeCLIBetaFlags)
+	if headers["anthropic-version"] == "" && headers["Anthropic-Version"] == "" {
+		headers["anthropic-version"] = "2023-06-01"
+	}
+	if headers[constants.HeaderUserAgent] == "" {
+		headers[constants.HeaderUserAgent] = "claude-cli/" + providers.ClaudeCLIVersion + " (external, sdk-cli)"
+	}
+	if headers["X-App"] == "" {
+		headers["X-App"] = "cli"
+	}
+	if headers["anthropic-dangerous-direct-browser-access"] == "" {
+		headers["anthropic-dangerous-direct-browser-access"] = "true"
+	}
+	cfg.StaticHeaders = headers
+
+	if !strings.Contains(cfg.BaseURL, "beta=true") {
+		sep := "?"
+		if strings.Contains(cfg.BaseURL, "?") {
+			sep = "&"
+		}
+		cfg.BaseURL += sep + "beta=true"
+	}
 }
 
 // GetClientForConnection returns an http.Client configured with ProxyPool transport if set.

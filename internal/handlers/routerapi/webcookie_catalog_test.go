@@ -23,7 +23,7 @@ func catalogCardByID(t *testing.T, id string) ProviderDefinition {
 }
 
 func TestWebCookieCatalogCards(t *testing.T) {
-	for _, id := range []string{"deepseek-web", "perplexity-web", "uc-web", "grok-web", "gemini-web", "muse-web"} {
+	for _, id := range []string{"deepseek-web", "perplexity-web", "grok-web", "gemini-web", "muse-web"} {
 		card := catalogCardByID(t, id)
 		if card.Category != "web_cookie" {
 			t.Errorf("%s category = %q, want web_cookie", id, card.Category)
@@ -37,27 +37,6 @@ func TestWebCookieCatalogCards(t *testing.T) {
 				t.Errorf("%s exposes a model outside its namespace: %q", id, modelID)
 			}
 		}
-	}
-}
-
-func TestUCWebCatalogModelKinds(t *testing.T) {
-	card := catalogCardByID(t, "uc-web")
-	var images, videos, unkind int
-	for _, m := range card.Models {
-		switch m["kind"] {
-		case "image":
-			images++
-		case "video":
-			videos++
-		default:
-			unkind++
-		}
-	}
-	if images == 0 || videos == 0 {
-		t.Fatalf("uc-web must list both image and video models, got %d image / %d video", images, videos)
-	}
-	if unkind != 0 {
-		t.Fatalf("%d uc-web models have no kind, so the dashboard cannot group them", unkind)
 	}
 }
 
@@ -89,14 +68,14 @@ func TestEveryCookieProviderHasACard(t *testing.T) {
 		cards[seed.ID] = true
 	}
 	for _, id := range []string{
-		"deepseek-web", "perplexity-web", "uc-web", "grok-web", "gemini-web", "muse-web",
+		"deepseek-web", "perplexity-web", "grok-web", "gemini-web", "muse-web",
 	} {
 		if !cards[id] {
 			t.Errorf("%s has no catalog card, so the dashboard cannot show it", id)
 		}
 	}
-	if got := len(webCookieCatalogSeeds); got != 5 {
-		t.Errorf("webCookieCatalogSeeds has %d entries, want 5", got)
+	if got := len(webCookieCatalogSeeds); got != 4 {
+		t.Errorf("webCookieCatalogSeeds has %d entries, want 4", got)
 	}
 }
 
@@ -141,7 +120,6 @@ func TestWebCookieCardsServeOnlyImplementedIDs(t *testing.T) {
 		"grok-web":       idSet(executor.GrokWebModelIDs()),
 		"gemini-web":     idSet(executor.GeminiWebModelIDs()),
 		"muse-web":       idSet(executor.MuseModelIDs()),
-		"uc-web":         idSet(append(executor.UCImageModelIDs(), executor.UCVideoModelIDs()...)),
 	}
 
 	for _, card := range KnownCatalogSeeds {

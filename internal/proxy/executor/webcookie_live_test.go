@@ -69,19 +69,6 @@ func TestLivePplxAnswer(t *testing.T) {
 	}
 }
 
-func TestLiveUCRejectsBogusCookie(t *testing.T) {
-	if os.Getenv("LAMROUTER_LIVE_UC") == "" {
-		t.Skip("set LAMROUTER_LIVE_UC=1 to call clerk.uncensored.com for real")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	err := ProbeUCWeb(ctx, &http.Client{Timeout: 30 * time.Second}, "__client=bogus")
-	if err == nil {
-		t.Fatal("a bogus __client cookie must not mint a session")
-	}
-	t.Logf("live rejection: %v", err)
-}
-
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s

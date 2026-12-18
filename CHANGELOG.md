@@ -2,6 +2,82 @@
 
 ## [Unreleased]
 
+### Provider uc-web dihapus
+- Kartu "UC Web (uncensored.com)" dihapus dari katalog. Situsnya sudah mati
+  (404 + cert mismatch), jadi provider ini tidak bisa dipakai lagi.
+- Kode transport, login spec, executor, ikon, dan test terkait ikut dihapus.
+
+### Logo provider resmi
+- 25 provider yang tadinya tanpa logo (agnes, atria, bai, dahl, deeprelay, muse,
+  muse-web, nous, opendesign-go, qwencloud, river, runcrate, selfhosted-*,
+  sensenova, sensenova-intl, synthetic, tinyfish, tokenharbor, xquik,
+  deepseek-web, gemini-web, ollama-search) kini pakai logo brand resmi.
+- Claude tidak lagi memakai placeholder "AI"; diganti mark Claude resmi.
+- Gorouter dan TokenRouter diambil dari aset resmi situsnya; River dan Runcrate
+  dari favicon/apple-touch-icon resmi; selfhosted-* pakai ikon Lucide berbeda.
+
+### Model Claude terbaru butuh blok identitas Claude Code
+- **Masalah.** Model selain haiku (sonnet-5-5, haiku-5-5, opus-5-5) menjawab 429
+  `rate_limit_error: Error` walau kuota akun 0% terpakai. Uji langsung menunjukkan Anthropic
+  menggerbang model itu pada blok system "You are a Claude agent, built on Anthropic's Claude
+  Agent SDK." untuk token OAuth: tanpa blok itu 429, dengan blok itu 200.
+- **Perbaikan.** `EnsureClaudeCodeIdentity` menyisipkan blok identitas ke system bila belum ada,
+  hanya untuk token OAuth Claude. Header OAuth kini memakai daftar beta lengkap ala claude-cli
+  2.1.352, User-Agent `claude-cli/2.1.352 (external, sdk-cli)`, dan
+  `anthropic-dangerous-direct-browser-access: true`.
+- **Bukti.** Test `TestEnsureClaudeCodeIdentity_PrependsWhenMissing`. Uji live lewat router:
+  sonnet-5-5, haiku-5-5, opus-5-5 -> 200 (non-stream dan stream).
+
+### OpenAI client ke provider Claude tidak lagi mengirim field OpenAI ke Anthropic
+- **Masalah.** Playground (`/v1/chat/completions`) dengan model `claude/...` meneruskan body
+  OpenAI mentah ke `/v1/messages`. Anthropic menolak dengan `stream_options: Extra inputs are
+  not permitted`. Belum ada translasi arah OpenAI→Claude untuk request maupun response.
+- **Perbaikan.** `TranslateOpenAIToClaudeRequest` membangun body `/v1/messages` (system, tools,
+  tool_use/tool_result, gambar, stop, max_tokens) dan membuang field khusus OpenAI.
+  `TranslateClaudeResponseToOpenAI` dan `TranslateStreamResponse` mengembalikan response
+  Anthropic ke bentuk `chat.completion` / `chat.completion.chunk`. Jalur OpenAI untuk provider
+  `claude`/`anthropic` memakai translasi dua arah ini.
+- **Bukti.** Test baru di translator dan `TestHandleChatCompletions_ClaudeProviderTranslatesBothWays`.
+  Uji live: `/v1/chat/completions` model `claude/claude-haiku-4-5-20251001` dengan
+  `stream_options` -> 200, balasan OpenAI, streaming juga 200.
+
+### Login Claude (OAuth) bisa menyambung sampai selesai
+- **Masalah.** Alur `/v1/auth/claude/login` sudah ada, tetapi tukar token mengirim form tanpa
+  `state`. Anthropic menolak dengan `Invalid request format`. Kode tempel `code#state` juga
+  tidak dipecah. Connection disimpan dengan `apiKey` = access token dan tanpa `expiresAt`,
+  padahal provider `claude` mengirim kredensial lewat `x-api-key`. Token OAuth Claude
+  (`sk-ant-oat...`) hanya diterima lewat `Authorization: Bearer` dengan flag
+  `oauth-2025-04-20`. Refresh membuang `refresh_token` hasil rotasi.
+- **Perbaikan.** Tukar token mengirim `state` dan memecah `code#state`. Connection `claude`
+  menyimpan `accessToken`, `refreshToken`, dan `expiresAt` tanpa `apiKey`. Transport beralih ke
+  Bearer + `oauth-2025-04-20` + User-Agent `claude-cli/<versi>` + `?beta=true` hanya untuk token
+  `sk-ant-oat`; API key tetap `x-api-key`. Refresh menyimpan `refresh_token` baru. URL berkueri
+  tidak lagi diubah menjadi `…?beta=true/v1/chat/completions`. Katalog juga mendapat kartu
+  `Claude Code` (kategori `oauth`), terpisah dari kartu `Anthropic` (API key). Redirect URI
+  memakai callback terdaftar milik client Claude Code
+  (`https://platform.claude.com/oauth/code/callback`); callback localhost ditolak Anthropic
+  dengan "Redirect URI ... is not supported by client".
+- **Bukti.** Test baru: `TestGetProviderConfig_ClaudeOAuthUsesBearer`,
+  `TestGetProviderConfig_ClaudeAPIKeyStaysOnXAPIKey`,
+  `TestHandleMessages_ClaudeOAuthRequestShape`, `TestHandleOAuthCallback_ClaudePastedCodeWithEmbeddedState`,
+  `TestHandleOAuthCallback_ClaudeCallbackURL`, `TestGenerateOAuthSession_ClaudeAuthorizeURL`,
+  `TestRefreshClaudeReturnsRotatedRefreshToken`, `TestForwardOpenAIPreservesQueryStringOnBaseURL`,
+  `TestMergeAnthropicBeta`. Uji live: callback dengan kode palsu kini ditolak Anthropic dengan
+  `invalid_grant: Invalid 'code' in request` (format diterima), bukan `Invalid request format`.
+
+### Penolakan katalog model tidak lagi masuk tracking
+- **Masalah.** Setiap probe `GET /models` dan `GET /v1/models` tanpa kunci menulis baris
+  `provider_id='auth'`, status 401, ke `request_logs`. Instance live mencatat 607 baris seperti
+  itu dalam empat hari. Tabel tidak punya kolom path, jadi baris tersebut tidak bisa dibedakan
+  dari penolakan `/v1/chat/completions` yang benar-benar penting.
+- **Perbaikan.** `RequireApiKey` melewati penulisan audit hanya untuk path katalog model
+  (`/models`, `/v1/models`, beserta turunannya). Respons tetap 401 dengan pesan yang sama, dan
+  log terstruktur tetap mencatat `GET /v1/models status 401`. Penolakan di luar katalog (kunci
+  tidak valid, kunci nonaktif, kuota, kredit, error DB) tetap ditulis.
+- **Bukti.** Test baru: `TestRequireApiKey_SkipsAuditRowForModelCatalog`,
+  `TestRequireApiKey_StillAuditsNonCatalogRefusals`, `TestModelCatalogPath`. Paket
+  `internal/middleware` dan `internal/handlers` lulus.
+
 ### Katalog model tidak lagi bisa dienumerasi tanpa kunci
 - **Masalah.** `GET /models`, `/models/info`, `/models/{kind}` dan kembarannya di `/v1` dipasang
   publik supaya dashboard bisa listing tanpa kunci. Akibatnya kunci ber-scope (mis. hanya

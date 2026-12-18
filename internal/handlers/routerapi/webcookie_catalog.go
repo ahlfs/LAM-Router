@@ -40,20 +40,6 @@ var webCookieCatalogSeeds = []ProviderDefinition{
 		Models:            chatModels("perplexity-web", executor.PerplexityModelIDs()),
 	},
 	{
-		ID:                "uc-web",
-		Name:              "UC Web (uncensored.com)",
-		Category:          "web_cookie",
-		Protocol:          "openai",
-		DefaultBaseURL:    strPtr("https://internal.chatuncensored.ai"),
-		WebURL:            strPtr("https://uncensored.com"),
-		SupportsCustomURL: false,
-		Status:            map[string]any{"state": "no_connections", "connectedCount": 0},
-		Models: unionModels(
-			kindedModels("uc-web", executor.UCImageModelIDs(), "image"),
-			kindedModels("uc-web", executor.UCVideoModelIDs(), "video"),
-		),
-	},
-	{
 		ID:                "grok-web",
 		Name:              "Grok Web (Subscription)",
 		Category:          "web_cookie",

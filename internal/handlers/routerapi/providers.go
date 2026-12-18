@@ -163,6 +163,26 @@ var KnownCatalogSeeds = []ProviderDefinition{
 			{"id": "anthropic/claude-3-opus-latest", "object": "model"},
 		},
 	},
+	// 3b. Claude Code (OAuth subscription login; the API-key path is the
+	// Anthropic card above)
+	{
+		ID:                "claude",
+		Name:              "Claude Code",
+		Category:          "oauth",
+		Protocol:          "anthropic",
+		DefaultBaseURL:    strPtr("https://api.anthropic.com/v1"),
+		WebURL:            strPtr("https://claude.ai"),
+		RequiresOAuth:     true,
+		RequiresAPIKey:    false,
+		SupportsCustomURL: false,
+		Status:            map[string]any{"state": "no_connections", "connectedCount": 0},
+		Models: []map[string]any{
+			{"id": "claude/claude-sonnet-5-5", "object": "model"},
+			{"id": "claude/claude-opus-5-5", "object": "model"},
+			{"id": "claude/claude-haiku-5-5", "object": "model"},
+			{"id": "claude/claude-haiku-4-5-20251001", "object": "model"},
+		},
+	},
 	// 4. OpenAI Codex / ChatGPT
 	{
 		ID:                "openai_codex",
@@ -1741,6 +1761,12 @@ ON CONFLICT(provider_id, model_id) DO UPDATE SET created_at = excluded.created_a
 		modelsEndpoint = "https://api.openai.com/v1/models"
 	case "anthropic":
 		modelsEndpoint = "https://api.anthropic.com/v1/models"
+	case "claude":
+		// Claude Code OAuth tokens are rejected by GET /v1/models (403
+		// "scope requirement"), so the list comes from the catalog seed that
+		// the provider card already publishes. Scraping the API here only
+		// turned every login into a failed "scan and sync".
+		return h.syncCatalogModels(providerID, now)
 	case "deepseek":
 		modelsEndpoint = "https://api.deepseek.com/models"
 	case "groq":
@@ -1890,6 +1916,59 @@ ON CONFLICT(provider_id, model_id) DO UPDATE SET created_at = excluded.created_a
 			}
 		}
 
+		_ = tx.Commit()
+	}
+
+	return scanned, nil
+}
+
+// syncCatalogModels stores the static model list of a catalog seed (for
+// providers whose upstream offers no usable model-listing endpoint for this
+// credential) and prunes stale non-custom rows, matching the smart sync in
+// ScanAndSyncProviderModels.
+func (h *RouterAPIHandler) syncCatalogModels(providerID string, now int64) ([]map[string]any, error) {
+	var seed *ProviderDefinition
+	for i := range KnownCatalogSeeds {
+		if strings.EqualFold(KnownCatalogSeeds[i].ID, providerID) {
+			seed = &KnownCatalogSeeds[i]
+			break
+		}
+	}
+	if seed == nil || len(seed.Models) == 0 {
+		return nil, fmt.Errorf("no catalog models for %s", providerID)
+	}
+
+	scanned := make([]map[string]any, 0, len(seed.Models))
+	valid := make(map[string]bool, len(seed.Models))
+	for _, m := range seed.Models {
+		mid, _ := m["id"].(string)
+		if mid == "" {
+			continue
+		}
+		valid[mid] = true
+		scanned = append(scanned, map[string]any{"id": mid, "object": "model"})
+	}
+	if len(scanned) == 0 {
+		return nil, fmt.Errorf("no catalog models for %s", providerID)
+	}
+
+	if tx, err := h.db.Begin(); err == nil {
+		for mid := range valid {
+			upsertDiscoveredModel(tx, providerID, mid, 0, now)
+		}
+		if rows, qErr := tx.Query(`SELECT model_id FROM provider_models WHERE provider_id = ? AND is_custom = 0`, providerID); qErr == nil {
+			var stale []string
+			for rows.Next() {
+				var existingID string
+				if err := rows.Scan(&existingID); err == nil && !valid[existingID] {
+					stale = append(stale, existingID)
+				}
+			}
+			rows.Close()
+			for _, delID := range stale {
+				_, _ = tx.Exec(`DELETE FROM provider_models WHERE provider_id = ? AND model_id = ?`, providerID, delID)
+			}
+		}
 		_ = tx.Commit()
 	}
 

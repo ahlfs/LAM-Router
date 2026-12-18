@@ -61,9 +61,10 @@ func sseStream(w http.ResponseWriter, upstream io.Reader, translate bool, startT
 
 	sessionKey := fmt.Sprintf("stream-%d", time.Now().UnixNano())
 	defer translator.ClearStreamState(sessionKey)
+	defer translator.ClearClaudeToOpenAIStreamState(sessionKey)
 	finished := false
 	err := proxy.ScanStream(upstream, func(chunk []byte) {
-		translated, err := translator.TranslateOpenAIToClaudeStreamSession(sessionKey, chunk)
+		translated, err := translator.TranslateStreamResponse(sessionKey, chunk)
 		if err != nil {
 			log.Error("executor", "translate error", "error", err)
 			return
@@ -96,6 +97,8 @@ func sseStream(w http.ResponseWriter, upstream io.Reader, translate bool, startT
 	// the log sees real numbers instead of the fallback estimate.
 	if usage := translator.GetStreamUsage(sessionKey); usage != nil {
 		translator.SetUsage(ctx, usage)
+	} else if usage := translator.GetClaudeToOpenAIUsage(sessionKey); usage != nil {
+		translator.SetUsage(ctx, usage)
 	}
 	return err
 }
@@ -112,7 +115,7 @@ func jsonResponse(ctx context.Context, w http.ResponseWriter, upstream io.Reader
 	}
 
 	if translate {
-		translated, usage, err := translator.TranslateOpenAIToClaude(body)
+		translated, usage, err := translator.TranslateJSONResponse(body)
 		if err == nil && usage != nil {
 			if ctx != nil {
 				translator.SetUsage(ctx, usage)

@@ -9,7 +9,9 @@ import (
 	"net/http"
 )
 
-const claudeTokenURL = "https://api.anthropic.com/v1/oauth/token"
+// claudeTokenURL is a variable so tests can point it at a stub server.
+var claudeTokenURL = "https://api.anthropic.com/v1/oauth/token"
+
 const claudeClientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 
 func init() {
@@ -65,8 +67,9 @@ func refreshClaude(ctx context.Context, p *Params) (*TokenResult, error) {
 	}
 
 	return &TokenResult{
-		AccessToken: result.AccessToken,
-		ExpiresIn:   result.ExpiresIn,
-		Scope:       result.Scope,
+		AccessToken:  result.AccessToken,
+		RefreshToken: result.RefreshToken,
+		ExpiresIn:    result.ExpiresIn,
+		Scope:        result.Scope,
 	}, nil
 }

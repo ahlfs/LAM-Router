@@ -111,6 +111,20 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// An OpenAI client (playground, SDK) calling a Claude provider: Anthropic
+	// rejects OpenAI-only fields such as stream_options, so translate the body
+	// to /v1/messages shape and translate the answer back.
+	if modelInfo.Provider == "claude" || modelInfo.Provider == "anthropic" {
+		claudeBody, convErr := translator.TranslateOpenAIToClaudeRequest(body)
+		if convErr != nil {
+			h.LogEarlyError(r, http.StatusBadRequest, convErr.Error(), body, reqBody.Model)
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, convErr.Error())
+			return
+		}
+		h.handleSingleModel(r.Context(), w, claudeBody, modelInfo, reqBody.Stream, true)
+		return
+	}
+
 	h.handleSingleModel(r.Context(), w, body, modelInfo, reqBody.Stream, false)
 }
 

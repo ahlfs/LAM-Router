@@ -16,13 +16,12 @@ func TestDomainMatches(t *testing.T) {
 		host, spec string
 		want       bool
 	}{
-		{".uncensored.com", ".uncensored.com", true},
-		{"uncensored.com", ".uncensored.com", true},
-		{".clerk.uncensored.com", ".uncensored.com", true},
-		{".eviluncensored.com", ".uncensored.com", false},
 		{".perplexity.ai", ".perplexity.ai", true},
+		{"perplexity.ai", ".perplexity.ai", true},
+		{".clerk.perplexity.ai", ".perplexity.ai", true},
+		{".evilperplexity.ai", ".perplexity.ai", false},
 		{".chat.deepseek.com", ".deepseek.com", true},
-		{".example.com", ".uncensored.com", false},
+		{".example.com", ".perplexity.ai", false},
 	}
 	for _, c := range cases {
 		if got := DomainMatches(c.host, c.spec); got != c.want {
@@ -33,17 +32,16 @@ func TestDomainMatches(t *testing.T) {
 
 func TestCookieHeaderKeepsOnlyWantedNames(t *testing.T) {
 	jar := []*network.Cookie{
-		{Name: "__client", Value: "abc", Domain: ".uncensored.com", Path: "/"},
-		{Name: "__client_uat", Value: "1700000000", Domain: ".uncensored.com", Path: "/"},
-		{Name: "cf_clearance", Value: "clear", Domain: ".uncensored.com", Path: "/"},
-		{Name: "analytics", Value: "should-not-appear", Domain: ".uncensored.com", Path: "/"},
+		{Name: "__Secure-next-auth.session-token", Value: "abc", Domain: ".perplexity.ai", Path: "/"},
+		{Name: "cf_clearance", Value: "clear", Domain: ".perplexity.ai", Path: "/"},
+		{Name: "analytics", Value: "should-not-appear", Domain: ".perplexity.ai", Path: "/"},
 		// A duplicate name must appear once.
-		{Name: "__client", Value: "duplicate", Domain: ".uncensored.com", Path: "/"},
+		{Name: "cf_clearance", Value: "duplicate", Domain: ".perplexity.ai", Path: "/"},
 	}
 	got := cookieHeader(jar, map[string]bool{
-		"__client": true, "__client_uat": true, "cf_clearance": true,
-	}, ".uncensored.com")
-	want := "__client=abc; __client_uat=1700000000; cf_clearance=clear"
+		"__Secure-next-auth.session-token": true, "cf_clearance": true,
+	}, ".perplexity.ai")
+	want := "__Secure-next-auth.session-token=abc; cf_clearance=clear"
 	if got != want {
 		t.Fatalf("cookieHeader = %q, want %q", got, want)
 	}
@@ -67,27 +65,6 @@ func TestCookieHeaderPicksTheMostSpecificCookie(t *testing.T) {
 	}
 }
 
-func TestUCSpecRejectsAnonymousSession(t *testing.T) {
-	var uatValidate func(string) bool
-	for _, src := range UCWebLogin.Sources {
-		if src.Name == "__client_uat" {
-			uatValidate = src.Validate
-		}
-	}
-	if uatValidate == nil {
-		t.Fatal("uc-web spec has no __client_uat validator")
-	}
-	// Clerk hands these to visitors who never signed in.
-	for _, v := range []string{"0", "", " "} {
-		if uatValidate(v) {
-			t.Errorf("__client_uat %q must be rejected", v)
-		}
-	}
-	if !uatValidate("1700000000") {
-		t.Error("a real timestamp must be accepted")
-	}
-}
-
 func TestPerplexitySpecMode(t *testing.T) {
 	if PerplexityLogin.Mode != CookieValue {
 		t.Fatalf("perplexity mode = %q, want %q", PerplexityLogin.Mode, CookieValue)
@@ -105,12 +82,14 @@ func TestPerplexitySpecMode(t *testing.T) {
 }
 
 func TestLoginSpecsLookup(t *testing.T) {
-	for _, id := range []string{"perplexity-web", "uc-web", "  UC-WEB  "} {
+	for _, id := range []string{"perplexity-web", "  PERPLEXITY-WEB  "} {
 		if _, ok := GetLoginSpec(id); !ok {
 			t.Errorf("GetLoginSpec(%q) not found", id)
 		}
 	}
-	if _, ok := GetLoginSpec("deepseek-web"); ok {
-		t.Error("deepseek-web keeps its own localStorage harvester and must not gain a cookie spec")
+	for _, id := range []string{"deepseek-web", "uc-web"} {
+		if _, ok := GetLoginSpec(id); ok {
+			t.Errorf("GetLoginSpec(%q) must not exist: the provider has no cookie login", id)
+		}
 	}
 }

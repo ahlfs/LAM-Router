@@ -96,9 +96,10 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 
 	sessionKey := fmt.Sprintf("stream-%d", time.Now().UnixNano())
 	defer translator.ClearStreamState(sessionKey)
+	defer translator.ClearClaudeToOpenAIStreamState(sessionKey)
 	finished := false
 	err := internalproxy.ScanStream(upstream, func(chunk []byte) {
-		translated, err := translator.TranslateOpenAIToClaudeStreamSession(sessionKey, chunk)
+		translated, err := translator.TranslateStreamResponse(sessionKey, chunk)
 		if err != nil {
 			log.Error("stream", "translate error", "error", err)
 			return
@@ -131,6 +132,8 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 	// the log sees real numbers instead of the fallback estimate.
 	if usage := translator.GetStreamUsage(sessionKey); usage != nil {
 		translator.SetUsage(ctx, usage)
+	} else if usage := translator.GetClaudeToOpenAIUsage(sessionKey); usage != nil {
+		translator.SetUsage(ctx, usage)
 	}
 	return err
 }
@@ -159,7 +162,7 @@ func (h *ChatHandler) handleJSONResponse(ctx context.Context, w http.ResponseWri
 		return nil
 	}
 
-	translated, usage, err := translator.TranslateOpenAIToClaude(body)
+	translated, usage, err := translator.TranslateJSONResponse(body)
 	if err == nil && usage != nil {
 		translator.SetUsage(ctx, usage)
 	}
