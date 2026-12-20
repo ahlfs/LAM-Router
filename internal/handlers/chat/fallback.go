@@ -198,6 +198,32 @@ func (h *ChatHandler) tryForwardWithConnection(
 		}
 	}
 	pipedBody, compressionSaved := h.applyTokenSavers(bodyForUpstream)
+
+	if translateResponse && (provider == "claude" || provider == "anthropic") && isAnthropicOAuthToken(apiKey) {
+		// Claude Code cloaking: rename client tools with the _ide suffix, append
+		// Claude Code's native tool names as decoys and inject the billing
+		// header + metadata.user_id, so Anthropic classifies the translated
+		// request as Claude Code instead of a third-party harness (which would
+		// be refused with 400 extra-usage when usage credits are off).
+		sidSeed := connectionID
+		if sidSeed == "" {
+			sidSeed = apiKey
+		}
+		sessionID := translator.ClaudeSessionID(sidSeed)
+		if cloaked, cloakErr := translator.ApplyClaudeOAuthCloak(pipedBody, apiKey, sessionID); cloakErr != nil {
+			log.Warn("chat", "claude cloak not applied", "error", cloakErr)
+		} else {
+			pipedBody = cloaked
+			// Copy: the provider config may share its header map with the
+			// global registry.
+			hdr := make(map[string]string, len(providerCfg.StaticHeaders)+1)
+			for k, v := range providerCfg.StaticHeaders {
+				hdr[k] = v
+			}
+			hdr["X-Claude-Code-Session-Id"] = sessionID
+			providerCfg.StaticHeaders = hdr
+		}
+	}
 	start := time.Now()
 	metrics := &streamMetrics{}
 	var fwdErr error

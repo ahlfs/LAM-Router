@@ -467,7 +467,7 @@ func TranslateClaudeResponseToOpenAI(claudeBody []byte) ([]byte, *OpenAIUsage, e
 				"id":   block.ID,
 				"type": "function",
 				"function": map[string]any{
-					"name":      block.Name,
+					"name":      DecloakClaudeToolName(block.Name),
 					"arguments": args,
 				},
 			})
@@ -671,7 +671,7 @@ func TranslateClaudeStreamToOpenAI(sessionKey string, payload []byte) ([]byte, e
 					"id":    ev.ContentBlock.ID,
 					"type":  "function",
 					"function": map[string]any{
-						"name":      ev.ContentBlock.Name,
+						"name":      DecloakClaudeToolName(ev.ContentBlock.Name),
 						"arguments": "",
 					},
 				}},
