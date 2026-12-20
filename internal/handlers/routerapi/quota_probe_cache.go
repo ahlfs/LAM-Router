@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -166,6 +167,12 @@ var (
 	googleTokenRefresh = func(h *RouterAPIHandler, refreshToken string) (string, error) {
 		return h.refreshGoogleOAuthToken(refreshToken)
 	}
+	// liveQuotaProviderProbe menjalankan probe kuota live untuk provider
+	// selain Antigravity (Claude, Codex, GLM, Kimi, ...). Seam agar tes dapat
+	// mengganti panggilan jaringan tanpa menyentuh upstream.
+	liveQuotaProviderProbe = func(h *RouterAPIHandler, ctx context.Context, family string, conn *ProviderConfig, token string) ([]LiveModelQuotaItem, error) {
+		return h.fetchProviderLiveQuotas(ctx, family, conn, token)
+	}
 )
 
 // liveQuotaProbe adalah hasil probe satu akun.
@@ -218,16 +225,29 @@ func (h *RouterAPIHandler) probeLiveQuotaBlocking(ctx context.Context, conn *Pro
 	probeCtx, cancel := context.WithTimeout(ctx, liveQuotaProbeTimeout)
 	defer cancel()
 
-	quotas, err := antigravityQuotaProbe(h, probeCtx, token)
-	if err != nil && strings.Contains(err.Error(), "HTTP 401") && conn.RefreshToken != nil && *conn.RefreshToken != "" {
-		freshToken, refErr := googleTokenRefresh(h, *conn.RefreshToken)
-		if refErr == nil && freshToken != "" {
-			token = freshToken
-			_, _ = h.db.Exec(
-				"UPDATE providers SET access_token = ?, last_refreshed_at = ? WHERE id = ?",
-				freshToken, time.Now().UnixMilli(), conn.ID)
-			quotas, err = antigravityQuotaProbe(h, probeCtx, token)
+	family := quotaFamilyForProvider(conn.ProviderID)
+	if family == "" {
+		family = quotaFamilyForProvider(conn.ID)
+	}
+
+	var quotas []LiveModelQuotaItem
+	var err error
+	if family == "antigravity" {
+		quotas, err = antigravityQuotaProbe(h, probeCtx, token)
+		if err != nil && strings.Contains(err.Error(), "HTTP 401") && conn.RefreshToken != nil && *conn.RefreshToken != "" {
+			freshToken, refErr := googleTokenRefresh(h, *conn.RefreshToken)
+			if refErr == nil && freshToken != "" {
+				token = freshToken
+				_, _ = h.db.Exec(
+					"UPDATE providers SET access_token = ?, last_refreshed_at = ? WHERE id = ?",
+					freshToken, time.Now().UnixMilli(), conn.ID)
+				quotas, err = antigravityQuotaProbe(h, probeCtx, token)
+			}
 		}
+	} else if family != "" {
+		quotas, err = liveQuotaProviderProbe(h, probeCtx, family, conn, token)
+	} else {
+		return nil, fmt.Errorf("provider %s has no live quota probe", conn.ProviderID)
 	}
 	if err != nil {
 		return nil, err

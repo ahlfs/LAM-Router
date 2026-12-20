@@ -658,10 +658,10 @@ func (h *RouterAPIHandler) HandleQuotaGet(w http.ResponseWriter, r *http.Request
 	savedConns, _ := h.getAllProviders()
 
 	type accountMeta struct {
-		conn          *ProviderConfig
-		accountName   string
-		token         string
-		isAntigravity bool
+		conn        *ProviderConfig
+		accountName string
+		token       string
+		family      string // quota probe family, "" when unsupported
 	}
 
 	accounts := make([]accountMeta, 0, len(savedConns))
@@ -682,11 +682,16 @@ func (h *RouterAPIHandler) HandleQuotaGet(w http.ResponseWriter, r *http.Request
 			token = *c.APIKey
 		}
 
+		family := quotaFamilyForProvider(providerKey)
+		if family == "" {
+			family = quotaFamilyForProvider(c.ID)
+		}
+
 		accounts = append(accounts, accountMeta{
-			conn:          c,
-			accountName:   accountName,
-			token:         token,
-			isAntigravity: strings.Contains(providerKey, "antigravity") || strings.Contains(strings.ToLower(c.ID), "antigravity"),
+			conn:        c,
+			accountName: accountName,
+			token:       token,
+			family:      family,
 		})
 	}
 
@@ -698,7 +703,7 @@ func (h *RouterAPIHandler) HandleQuotaGet(w http.ResponseWriter, r *http.Request
 	slots := make(chan struct{}, liveQuotaProbeConcurrency)
 
 	for i := range accounts {
-		if !accounts[i].isAntigravity || accounts[i].token == "" {
+		if accounts[i].family == "" || accounts[i].token == "" {
 			continue
 		}
 		wg.Add(1)
@@ -727,21 +732,29 @@ func (h *RouterAPIHandler) HandleQuotaGet(w http.ResponseWriter, r *http.Request
 
 	providers := make([]map[string]any, 0, len(accounts))
 	for i, a := range accounts {
-		if a.isAntigravity {
+		if a.family != "" {
 			if p := probes[i]; len(p.quotas) > 0 {
+				label := quotaFamilyLabels[a.family]
+				if label == "" {
+					label = a.family
+				}
+				providerID := a.conn.ProviderID
+				if a.family == "antigravity" {
+					providerID = "antigravity"
+				}
 				entry := map[string]any{
 					"id":           a.conn.ID,
 					"name":         a.conn.Name,
 					"account":      a.accountName,
-					"provider":     "Antigravity",
-					"providerId":   "antigravity",
+					"provider":     label,
+					"providerId":   providerID,
 					"category":     a.conn.Category,
 					"enabled":      a.conn.Enabled,
 					"quotaType":    "live_provider_quota",
 					"totalQuotas":  len(p.quotas),
 					"status":       "healthy",
 					"quotas":       p.quotas,
-					"usageMetrics": metricsFor("antigravity"),
+					"usageMetrics": metricsFor(providerID),
 				}
 				if p.cached {
 					entry["cached"] = true
